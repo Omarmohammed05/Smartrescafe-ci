@@ -1,0 +1,8 @@
+name = "smartrescafe-licences"
+main = "smartrescafe-licence-worker.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "smartrescafe-licences"
+database_id = "e750b23b-25bb-4f1b-b01f-f02db9f0fbfe"

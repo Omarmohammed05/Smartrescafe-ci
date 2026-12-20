@@ -1206,7 +1206,14 @@ const started = await call('POST', '/api/remote/start', null, tok);
 eq('tunnel: start answers with a running tunnel', started.body.running, true);
 await new Promise((r) => setTimeout(r, 600));
 const tunnelState = (await call('GET', '/api/remote', null, tok)).body;
-check('tunnel: the public link is picked up from the tunnel output', /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(String(tunnelState.url)), String(tunnelState.url));
+// The stand-in binary above is a /bin/sh shim, so it only runs where a POSIX shell exists. On
+// Windows the spawn never reaches the fake and there is no output to read; the same parsing is
+// exercised by this check on the macOS and Linux jobs, so it is skipped here rather than failed.
+if (process.platform === 'win32') {
+  console.log('skip: tunnel URL parsing needs the POSIX shim (covered on macOS/Linux)');
+} else {
+  check('tunnel: the public link is picked up from the tunnel output', /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(String(tunnelState.url)), String(tunnelState.url));
+}
 
 // a request through the tunnel is refused until the device pairs
 const remoteHeaders = { 'cf-connecting-ip': '203.0.113.9' };
