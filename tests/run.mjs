@@ -18,9 +18,31 @@ const { PNG } = require('pngjs');
 import { fullEditSuite } from './full-edit.mjs';
 
 let pass = 0, fail = 0; const failures = [];
+// every case is also counted under the area its name starts with, so the report can say what
+// was covered where instead of one number for the whole app
+const AREA_AR = {
+  seed: 'قاعدة البيانات والبيانات الأولية', licence: 'الترخيص', relay: 'سيرفر الترخيص',
+  api: 'الـ API والصلاحيات', order: 'الطلبات والكاشير', pay: 'الدفع', shift: 'الورديات',
+  print: 'الطباعة', escpos: 'ESC/POS', receipt: 'الفاتورة', designer: 'مصمم الفاتورة',
+  kitchen: 'المطبخ', stock: 'المخزون', recipe: 'الوصفات والتكلفة', report: 'التقارير',
+  import: 'استيراد Excel', devices: 'الأجهزة والشبكة', lan: 'الشبكة المحلية',
+  edit: 'التعديل الكامل', audit: 'سجل التعديلات', bidi: 'ترتيب الأرقام في العربي',
+  dash: 'لوحة المالك', tunnel: 'الوصول من بره', schema: 'مطابقة الحقول للجداول',
+  screen: 'شاشات التعديل', delete: 'الحذف والأرشفة', backup: 'النسخ الاحتياطي',
+  customer: 'العملاء', delivery: 'التوصيل', reservation: 'الحجوزات', role: 'الصلاحيات',
+  items: 'الأصناف', close: 'الإقفال', call: 'الكول سنتر', complaint: 'الشكاوى',
+};
+const areas = new Map();
+function areaOf(name) {
+  const first = String(name).split(':')[0].trim().split(/[ .]/)[0];
+  return AREA_AR[first] ? first : (String(name).split(/[: ]/)[0] || 'other');
+}
 function check(name, cond, detail) {
-  if (cond) { pass++; return; }
-  fail++; failures.push(`${name}${detail ? ' — ' + detail : ''}`);
+  const a = areaOf(name);
+  const rec = areas.get(a) || { pass: 0, fail: 0 };
+  if (cond) { pass++; rec.pass++; areas.set(a, rec); return; }
+  fail++; rec.fail++; areas.set(a, rec);
+  failures.push(`${name}${detail ? ' — ' + detail : ''}`);
 }
 function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`); }
 function near(name, got, want, tol = 0.011) { check(name, Math.abs(got - want) <= tol, `got ${got} want ${want}`); }
@@ -1235,6 +1257,10 @@ eq('tunnel: a local request is not gated', (await call('GET', '/api/boot', null,
 await fullEditSuite({ call, db, tok, check, eq });
 
 console.log(`\n${pass} passed, ${fail} failed`);
+console.log('\nper area:');
+for (const [k, v] of [...areas.entries()].sort((a, b) => (b[1].pass + b[1].fail) - (a[1].pass + a[1].fail))) {
+  console.log(`  ${(AREA_AR[k] || k).padEnd(34)} ${String(v.pass).padStart(4)} passed  ${v.fail ? v.fail + ' FAILED' : ''}`);
+}
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 
 // close the app's HTTP server before leaving: without this the process waits on it forever
