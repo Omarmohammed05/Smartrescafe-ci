@@ -290,6 +290,26 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
     } };
   }
 
+  // the shop registers the token its QR code carries. The first registration also creates the
+  // shop's relay row, exactly like the pairing code does, so a shop that never used the phone
+  // dashboard can still take online orders.
+  if (path === '/api/order/branch' && method === 'POST') {
+    let shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) {
+      const device = String(body.device || '').toUpperCase();
+      const secret = String(body.secret || '');
+      if (!/^SRCF(-[A-Z2-9]{4}){4}$/.test(device) || secret.length < 24) return { status: 401, body: { error: 'مش مسموح' } };
+      const existing = await store.get('shop', device);
+      if (existing && existing.secret_hash !== await hash(secret)) return { status: 401, body: { error: 'مش مسموح' } };
+      await store.put('shop', device, { device, secret_hash: await hash(secret), shop: String(body.name || '').slice(0, 120), last_seen: iso });
+      shop = { device };
+    }
+    const tok = String(body.token || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+    if (tok.length < 8) return { status: 400, body: { error: 'التوكن قصير' } };
+    await store.put('branch_token', tok, { branch: shop.device, name: String(body.name || '').slice(0, 60), at: iso });
+    return { status: 200, body: { ok: true, token: tok } };
+  }
+
   // a customer who has only the order number can look up its stage. Nothing else is returned:
   // no name, no phone, no items, so a guessed number tells nobody anything about a stranger's
   // order beyond the stage it is at.

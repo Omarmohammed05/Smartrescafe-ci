@@ -119,4 +119,106 @@ function markSeen(db, ids) {
   db.prepare('UPDATE notifications SET seen=1 WHERE seen=0').run();
 }
 
-module.exports = { featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS };
+// ---------------------------------------------------------------- the shop side of the relay
+// While online ordering is on, the shop asks the relay for orders, saves each one through the
+// same intake the QR page uses (so a repeated delivery cannot make a second order), tells the
+// relay it saved them, and pushes how far each order has actually got in the kitchen.
+
+function relayUrl(db) {
+  return String(getSetting(db, 'license_relay_url', '') || '').replace(/\/+$/, '');
+}
+
+async function defaultPost(url, body) {
+  const r = await fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(8000),
+  });
+  return r.json();
+}
+
+function credentials(db) {
+  const license = require('./license');
+  const dashboard = require('./dashboard');
+  return { device: license.deviceCode(), secret: dashboard.secret(db) };
+}
+
+async function registerBranch(db, post = defaultPost) {
+  const url = relayUrl(db);
+  if (!url) throw new Error('مفيش رابط سيرفر للترخيص');
+  const tok = token(db);
+  const name = getSetting(db, 'restaurant_name', '') || '';
+  const out = await post(url + '/api/order/branch', { ...credentials(db), token: tok, name });
+  if (!out || out.error) throw new Error((out && out.error) || 'تسجيل الفرع مامشيش');
+  setSetting(db, 'online_registered_at', nowLocal());
+  return { token: tok, at: getSetting(db, 'online_registered_at', '') };
+}
+
+function progressOf(db, orderId) {
+  const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(orderId));
+  if (!o) return null;
+  if (o.status === 'paid' || o.status === 'void') return 'done';
+  if (o.type === 'delivery' && o.driver_id) return 'on_the_way';
+  const items = db.prepare("SELECT status FROM order_items WHERE order_id=? AND status<>'void'").all(o.id);
+  if (items.length && items.every((i) => i.status === 'ready' || i.status === 'served')) return 'ready';
+  if (items.some((i) => i.status === 'preparing')) return 'preparing';
+  return 'received';
+}
+
+async function collectOnce(db, opts = {}) {
+  const post = opts.post || defaultPost;
+  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  const url = relayUrl(db);
+  if (!url) return { ok: false, skipped: 'no relay' };
+  const creds = credentials(db);
+
+  let pulled;
+  try { pulled = await post(url + '/api/order/pull', creds); }
+  catch (e) { setSetting(db, 'online_last_error', e.message); return { ok: false, error: e.message }; }
+  if (pulled && pulled.error) { setSetting(db, 'online_last_error', pulled.error); return { ok: false, error: pulled.error }; }
+  setSetting(db, 'online_last_error', null);
+  setSetting(db, 'online_last_pull', nowLocal());
+
+  const saved = [];
+  for (const o of (pulled && pulled.orders) || []) {
+    const p = o.payload || {};
+    const r = submitOrder(db, { client_ref: p.client_ref, lines: p.lines, note: p.note, phone: p.phone, type: p.type });
+    if (r.status !== 200) continue;
+    db.prepare('UPDATE online_orders SET relay_id=? WHERE order_id=?').run(String(o.id), r.body.order.id);
+    saved.push({ relayId: o.id, number: r.body.order.number, orderId: r.body.order.id });
+  }
+  if (saved.length) {
+    const numbers = {};
+    for (const s of saved) numbers[s.relayId] = s.number;
+    try { await post(url + '/api/order/ack', { ...creds, ids: saved.map((s) => s.relayId), numbers }); }
+    catch (e) { setSetting(db, 'online_last_error', e.message); }
+  }
+
+  const rows = db.prepare('SELECT relay_id, order_id, pushed_progress FROM online_orders WHERE relay_id IS NOT NULL').all();
+  const updates = [];
+  for (const row of rows) {
+    const progress = progressOf(db, row.order_id);
+    if (!progress || progress === row.pushed_progress) continue;
+    updates.push({ id: row.relay_id, progress });
+    db.prepare('UPDATE online_orders SET pushed_progress=? WHERE relay_id=?').run(progress, row.relay_id);
+  }
+  if (updates.length) {
+    try { await post(url + '/api/order/state', { ...creds, items: updates }); }
+    catch (e) { setSetting(db, 'online_last_error', e.message); }
+  }
+  return { ok: true, saved: saved.length, pushed: updates.length };
+}
+
+let collector = null;
+function start(db, opts = {}) {
+  if (collector) return collector;
+  collector = setInterval(() => { collectOnce(db, opts).catch(() => {}); }, opts.everyMs || 5000);
+  if (collector.unref) collector.unref();
+  return collector;
+}
+function stop() { if (collector) { clearInterval(collector); collector = null; } }
+
+module.exports = {
+  featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
+  registerBranch, progressOf, collectOnce, start, stop, relayUrl,
+};

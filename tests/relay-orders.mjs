@@ -124,3 +124,83 @@ export async function relayOrderSuite({ eq, check }) {
   const otherBranch = await route('/api/order/otherbranch123456/find', 'GET', {}, { number: saved.body.order.number });
   eq('relay: another branch cannot look our order up by number', otherBranch.status, 404);
 }
+
+
+// The shop's half: the app polls the relay, saves through the same intake, acknowledges, and
+// pushes the stage the kitchen has actually reached. Run against the relay core over a fake
+// HTTP hop, so the whole loop is exercised without a network.
+export async function collectSuite({ eq, check }) {
+  const store = memoryStore();
+  const shopOf = async () => ({ device: 'SHOP-1' });
+  const post = async (url, body) => {
+    const path = String(url).replace('https://relay.test', '').split('?')[0];
+    const out = await orderRoute({ store, hash, body: body || {}, path, method: 'POST', query: {}, shopOf });
+    return out.body;
+  };
+
+  const db = openDb(':memory:');
+  seed(db);
+  const online = await import('../app/core/online.js');
+  const { setSetting, getSetting } = await import('../app/core/db.js');
+  setSetting(db, 'online_ordering', true);
+  setSetting(db, 'license_relay_url', 'https://relay.test');
+  const item = db.prepare('SELECT id,name,price FROM items WHERE active=1 ORDER BY id LIMIT 1').get();
+
+  // the shop publishes its QR token
+  const reg = await online.registerBranch(db, post);
+  check('collect: the shop gets a branch token', typeof reg.token === 'string' && reg.token.length >= 8, String(reg.token));
+  check('collect: the relay now knows that token', Boolean(await store.get('branch_token', reg.token)), 'not stored');
+
+  // a customer orders through the relay while the shop is running
+  const sent = await orderRoute({ store, hash, path: '/api/order/' + reg.token, method: 'POST', query: {}, shopOf,
+    body: { client_ref: 'collect-1', branch: 'SHOP-1', lines: [{ itemId: item.id, qty: 2 }] } });
+  eq('collect: the customer order is pending on the relay', sent.body.state, 'pending');
+
+  const first = await online.collectOnce(db, { post });
+  eq('collect: the shop collected one order', first.saved, 1);
+  eq('collect: the order is now in the shop database', db.prepare("SELECT COUNT(*) c FROM online_orders WHERE client_ref='collect-1'").get().c, 1);
+  eq('collect: and it was pushed as received', first.pushed, 1);
+  const statusAfter = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-1' }, shopOf });
+  eq('collect: the customer now sees it accepted', statusAfter.body.state, 'accepted');
+  eq('collect: at the received stage', statusAfter.body.progress, 'received');
+  check('collect: with the shop order number', Boolean(statusAfter.body.order_number), 'no number');
+
+  // nothing new to collect, and nothing pushed twice
+  const second = await online.collectOnce(db, { post });
+  eq('collect: a second poll collects nothing new', second.saved, 0);
+  eq('collect: and pushes nothing again', second.pushed, 0);
+
+  // the kitchen starts the order
+  const localOrder = db.prepare("SELECT order_id FROM online_orders WHERE client_ref='collect-1'").get().order_id;
+  db.prepare("UPDATE order_items SET status='preparing' WHERE order_id=?").run(localOrder);
+  const third = await online.collectOnce(db, { post });
+  eq('collect: the kitchen move is pushed once', third.pushed, 1);
+  const midStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-1' }, shopOf });
+  eq('collect: the customer sees it being prepared', midStatus.body.progress, 'preparing');
+
+  // ready, then paid
+  db.prepare("UPDATE order_items SET status='ready' WHERE order_id=?").run(localOrder);
+  await online.collectOnce(db, { post });
+  const readyStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-1' }, shopOf });
+  eq('collect: then ready', readyStatus.body.progress, 'ready');
+  db.prepare("UPDATE orders SET status='paid' WHERE id=?").run(localOrder);
+  await online.collectOnce(db, { post });
+  const doneStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-1' }, shopOf });
+  eq('collect: then done', doneStatus.body.progress, 'done');
+
+  // a delivery order goes on the way once a driver is on it
+  const del = await orderRoute({ store, hash, path: '/api/order/' + reg.token, method: 'POST', query: {}, shopOf,
+    body: { client_ref: 'collect-2', branch: 'SHOP-1', type: 'delivery', lines: [{ itemId: item.id, qty: 1 }] } });
+  await online.collectOnce(db, { post });
+  const delLocal = db.prepare("SELECT order_id FROM online_orders WHERE client_ref='collect-2'").get().order_id;
+  db.prepare("UPDATE orders SET driver_id=1 WHERE id=?").run(delLocal);
+  await online.collectOnce(db, { post });
+  const delStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-2' }, shopOf });
+  eq('collect: a delivery with a driver shows on the way', delStatus.body.progress, 'on_the_way');
+
+  // the switch off stops collection entirely
+  setSetting(db, 'online_ordering', false);
+  const offRun = await online.collectOnce(db, { post });
+  eq('collect: switching the feature off stops the collector', offRun.skipped, 'off');
+  setSetting(db, 'online_ordering', true);
+}

@@ -1313,8 +1313,9 @@ eq('online: switching it off closes the page', (await fetch(base + '/m/' + menuT
 await call('PATCH', '/api/settings', { online_ordering: true }, tok);
 
 // ------------------------------------------------------------------ the relay's half of ordering
-const { relayOrderSuite } = await import('./relay-orders.mjs');
+const { relayOrderSuite, collectSuite } = await import('./relay-orders.mjs');
 await relayOrderSuite({ eq, check });
+await collectSuite({ eq, check });
 
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });

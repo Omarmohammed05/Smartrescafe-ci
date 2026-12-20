@@ -368,6 +368,18 @@ function createServer(opts = {}) {
         const out = online.submitOrder(db, b);
         return json(res, out.status, out.body);
       }
+      if (p.startsWith('/api/menu/') && rest.endsWith('/status') && req.method === 'GET') {
+        // the same tracking the relay answers, from the shop's own database, so a customer on
+        // the shop's wifi sees the stage without a round trip to the internet
+        const ref = String(url.searchParams.get('client_ref') || '').slice(0, 80);
+        const row = ref ? db.prepare('SELECT order_id FROM online_orders WHERE client_ref=?').get(ref) : null;
+        if (!row) return json(res, 404, { state: 'unknown' });
+        const o = db.prepare('SELECT number FROM orders WHERE id=?').get(row.order_id);
+        return json(res, 200, {
+          state: 'accepted', progress: online.progressOf(db, row.order_id),
+          order_number: o ? o.number : null, at: nowLocal(),
+        });
+      }
       if (p.startsWith('/api/menu/') && req.method === 'GET') return json(res, 200, online.menuFor(db));
       if (p.startsWith('/m/') && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
