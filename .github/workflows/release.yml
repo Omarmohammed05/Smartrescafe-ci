@@ -1,0 +1,114 @@
+name: release
+
+# Builds Smart ResCafe from the private source repo on the three real platforms
+# and publishes the installers as release assets here. No source lives in this
+# repository: the checkout step reads it with a token kept as a secret.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch or tag of the private source to build'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: write
+
+env:
+  SOURCE_REPO: Omarmohammed05/Smartrescafe
+  SOURCE_REF: ${{ github.event.inputs.ref || 'main' }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac dmg --arm64 --x64
+            artifact: mac
+          - os: windows-latest
+            target: --win nsis --x64
+            artifact: windows
+          - os: ubuntu-latest
+            target: --linux AppImage deb --x64
+            artifact: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the private source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          token: ${{ secrets.SMARTRESCAFE_TOKEN }}
+          ref: ${{ env.SOURCE_REF }}
+          path: src
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/package-lock.json
+
+      - name: Install
+        working-directory: src
+        # The lockfile is resolved on one platform; a native module can make
+        # `npm ci` refuse on another, and the fallback resolves the tree there.
+        run: npm ci || npm install
+
+      - name: Tests
+        working-directory: src
+        run: npm test
+
+      - name: Build
+        working-directory: src
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          # Unsigned: the macOS build must not go looking for a certificate.
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Keep the installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            src/dist/*.dmg
+            src/dist/*.exe
+            src/dist/*.AppImage
+            src/dist/*.deb
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read the version from the source
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.SMARTRESCAFE_TOKEN }}
+        run: |
+          set -e
+          raw=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.raw" \
+            "https://api.github.com/repos/${SOURCE_REPO}/contents/package.json?ref=${SOURCE_REF}")
+          version=$(printf '%s' "$raw" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).version;if(!/^[0-9]+\.[0-9]+\.[0-9]+/.test(v))throw new Error("bad version: "+v);process.stdout.write(v)})')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Smart ResCafe $version from ${SOURCE_REPO}@${SOURCE_REF}"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish the installers
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Smart ResCafe ${{ steps.version.outputs.version }}
+          prerelease: true
+          generate_release_notes: true
+          body: |
+            Smart ResCafe ${{ steps.version.outputs.version }}, built from the private source at ${{ env.SOURCE_REF }}.
+
+            Unsigned: macOS says the app is damaged on first open (fix: xattr -dr com.apple.quarantine "/Applications/Smart ResCafe.app"), Windows shows SmartScreen.
+          files: artifacts/**/*
