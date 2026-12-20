@@ -1,7 +1,7 @@
 name: release
 
-# Builds Smart ResCafe from the private source repo on the three real platforms
-# and publishes the installers as release assets here. No source lives in this
+# Builds Smart ResCafe from the private source repo on the two platforms its buyers
+# use, macOS and Windows, and publishes the installers as release assets here. No source lives in this
 # repository: the checkout step reads it with a token kept as a secret.
 on:
   push:
@@ -32,9 +32,6 @@ jobs:
           - os: windows-latest
             target: --win nsis --x64
             artifact: windows
-          - os: ubuntu-latest
-            target: --linux AppImage deb --x64
-            artifact: linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -78,8 +75,6 @@ jobs:
           path: |
             src/dist/*.dmg
             src/dist/*.exe
-            src/dist/*.AppImage
-            src/dist/*.deb
           if-no-files-found: error
 
   publish:
