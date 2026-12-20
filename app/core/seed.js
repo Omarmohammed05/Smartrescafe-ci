@@ -29,7 +29,9 @@ const DEFAULT_SETTINGS = {
   delivery_enabled: true,
   reservations_enabled: true,
   receipt_show_driver: true,
-  license_relay_url: '',
+  // the relay that is already deployed for this product: online licensing and the owner
+  // dashboard both point at it, so a fresh install works without anyone typing a URL
+  license_relay_url: 'https://smartrescafe-licences.gym-software.workers.dev',
 };
 
 function seed(db, opts = {}) {
