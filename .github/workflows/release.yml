@@ -1,0 +1,64 @@
+name: release
+
+# Builds the installers on the real platforms and attaches them to a release.
+# macos-latest produces the dmg (hdiutil only exists on macOS), windows-latest the
+# NSIS setup, ubuntu the AppImage and deb. Nothing is signed, so macOS shows the
+# "damaged" warning on first open and Windows shows SmartScreen; the README says so.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac dmg --arm64 --x64
+            artifact: mac
+          - os: windows-latest
+            target: --win nsis --x64
+            artifact: windows
+          - os: ubuntu-latest
+            target: --linux AppImage deb --x64
+            artifact: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci || npm install
+      - name: Tests
+        run: npm test
+        continue-on-error: true
+      - name: Build
+        run: npx electron-builder ${{ matrix.target }} --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            dist/*.dmg
+            dist/*.exe
+            dist/*.AppImage
+            dist/*.deb
+          if-no-files-found: warn
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true

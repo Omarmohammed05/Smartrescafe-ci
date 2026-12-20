@@ -1,0 +1,13 @@
+node_modules/
+dist/
+data/
+shots/
+*.db
+*.db-wal
+*.db-shm
+*.log
+
+# never commit the licence signing key: it is the thing that makes a licence real
+vendor/vendor-private.pem
+
+.DS_Store

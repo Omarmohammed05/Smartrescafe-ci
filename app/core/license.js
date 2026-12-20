@@ -1,0 +1,171 @@
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { getSetting, setSetting } = require('./db');
+
+const PRODUCT = 'smartrescafe';
+const PUB_PATH = path.join(__dirname, 'vendor-pub.pem');
+
+function machineId() {
+  for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
+    try { const s = fs.readFileSync(f, 'utf8').trim(); if (s) return s; } catch { /* next */ }
+  }
+  return os.hostname();
+}
+
+function cpuModel() {
+  try {
+    const cpu = fs.readFileSync('/proc/cpuinfo', 'utf8');
+    const m = cpu.match(/model name\s*:\s*(.+)/);
+    if (m) return m[1].trim();
+  } catch { /* ignore */ }
+  return os.cpus()[0]?.model || '';
+}
+
+function macs() {
+  const out = [];
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const i of list || []) if (!i.internal && i.mac && i.mac !== '00:00:00:00:00:00') out.push(i.mac);
+  }
+  return out.sort();
+}
+
+function fingerprints() {
+  const parts = [machineId(), cpuModel(), macs().join(',')];
+  return parts.map((p, i) => crypto.createHash('sha256').update(`srcf|${i}|${p}`).digest('hex'));
+}
+
+function codeFromHash(h) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 16; i++) {
+    const byte = parseInt(h.slice(i * 2, i * 2 + 2), 16);
+    out += alphabet[byte % alphabet.length];
+  }
+  return 'SRCF-' + out.match(/.{4}/g).join('-');
+}
+
+function deviceCode() { return codeFromHash(fingerprints()[0]); }
+function deviceCodes() { return fingerprints().map(codeFromHash); }
+
+// SQLite writes 'YYYY-MM-DD HH:MM:SS' in UTC with no zone; ISO strings carry one.
+// Read both the same way so a clock check can never be fooled by the format.
+function parseTs(v) {
+  if (!v) return NaN;
+  const s2 = String(v);
+  if (/[zZ]$|[+-]\d\d:?\d\d$/.test(s2)) return Date.parse(s2);
+  return Date.parse(s2.replace(' ', 'T') + 'Z');
+}
+
+function canonical(payload) {
+  const keys = Object.keys(payload).sort();
+  return JSON.stringify(payload, keys);
+}
+
+function publicKey() {
+  try { return crypto.createPublicKey(fs.readFileSync(PUB_PATH, 'utf8')); } catch { return null; }
+}
+
+function verifyLicense(text, acceptedCodes) {
+  let doc;
+  try { doc = JSON.parse(String(text)); } catch { return { ok: false, error: 'الملف مش ملف ترخيص صالح.' }; }
+  const key = publicKey();
+  if (!key) return { ok: false, error: 'مفتاح التحقق مش موجود في البرنامج.' };
+  const { sig, ...payload } = doc;
+  if (!sig || !payload || payload.product !== PRODUCT) return { ok: false, error: 'الترخيص مش بتاع Smart ResCafe.' };
+  let ok = false;
+  try {
+    ok = crypto.verify(null, Buffer.from(canonical(payload)), key, Buffer.from(sig, 'base64'));
+  } catch { ok = false; }
+  if (!ok) return { ok: false, error: 'توقيع الترخيص مش صحيح — الملف متعدل أو مش من عندنا.' };
+  const codes = acceptedCodes || deviceCodes();
+  const allowed = [payload.device, ...(payload.devices || [])].filter(Boolean);
+  if (!payload.lifetime && allowed.length && !allowed.some((c) => codes.includes(c))) {
+    return { ok: false, error: 'الترخيص ده لجهاز تاني.', payload };
+  }
+  if (!payload.lifetime && payload.expires) {
+    const exp = new Date(payload.expires + 'T23:59:59');
+    if (Date.now() > exp.getTime()) return { ok: false, error: 'الترخيص منتهي.', payload, expired: true };
+  }
+  return { ok: true, payload };
+}
+
+function ensureState(db) {
+  let row = db.prepare('SELECT * FROM license_state WHERE id=1').get();
+  if (!row) {
+    const now = new Date().toISOString();
+    db.prepare(`INSERT INTO license_state(id,device_code,installed_at,trial_started_at,license_status,last_seen_at)
+      VALUES(1,?,?,?,'trial',?)`).run(deviceCode(), now, now, now);
+    row = db.prepare('SELECT * FROM license_state WHERE id=1').get();
+  }
+  return row;
+}
+
+function trialIntegrity(db) {
+  const row = db.prepare('SELECT trial_started_at, device_code FROM license_state WHERE id=1').get();
+  if (!row) return { ok: true };
+  const stored = getSetting(db, 'trial_sig', null);
+  const sig = crypto.createHash('sha256').update(`${row.device_code}|${row.trial_started_at}`).digest('hex');
+  if (!stored) { setSetting(db, 'trial_sig', sig); return { ok: true }; }
+  return { ok: stored === sig };
+}
+
+function daysUntil(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(dateStr + 'T23:59:59').getTime();
+  return Math.max(0, Math.ceil((d - Date.now()) / 86400000));
+}
+
+function state(db) {
+  const row = ensureState(db);
+  const days = Number(getSetting(db, 'license_trial_days', 7));
+  const integrity = trialIntegrity(db);
+  const now = Date.now();
+  let tamper = row.tamper_flag === 1 || !integrity.ok;
+
+  const last = row.last_seen_at ? parseTs(row.last_seen_at) : now;
+  if (now + 60 * 60 * 1000 < last) tamper = true;
+  db.prepare('UPDATE license_state SET last_seen_at=?, tamper_flag=? WHERE id=1')
+    .run(new Date(now).toISOString(), tamper ? 1 : 0);
+
+  if (row.license_json) {
+    const v = verifyLicense(row.license_json);
+    if (v.ok) {
+      const p = v.payload;
+      return {
+        mode: 'licensed', customer: p.customer || '', plan: p.plan || '',
+        expiresAt: p.lifetime ? null : p.expires || null, lifetime: !!p.lifetime,
+        daysLeft: p.lifetime ? null : daysUntil(p.expires),
+        deviceCode: row.device_code, tamper, writeAllowed: true,
+      };
+    }
+    return { mode: 'invalid', error: v.error, deviceCode: row.device_code, tamper, writeAllowed: false, daysLeft: 0 };
+  }
+
+  const started = parseTs(row.trial_started_at);
+  const leftMs = days * 86400000 - (now - started);
+  const daysLeft = Math.max(0, Math.ceil(leftMs / 86400000));
+  const trialOk = leftMs > 0 && !tamper;
+  return {
+    mode: trialOk ? 'trial' : 'expired',
+    customer: '', plan: 'تجريبي', expiresAt: null, lifetime: false,
+    daysLeft, deviceCode: row.device_code, tamper, writeAllowed: trialOk, trialDays: days,
+  };
+}
+
+function activate(db, text) {
+  const v = verifyLicense(text);
+  if (!v.ok) return v;
+  const p = v.payload;
+  db.prepare(`UPDATE license_state SET license_json=?, license_status='licensed', customer=?, expires_at=?, lifetime=? WHERE id=1`)
+    .run(String(text), p.customer || '', p.lifetime ? null : p.expires || null, p.lifetime ? 1 : 0);
+  return { ok: true, payload: p };
+}
+
+function deactivate(db) {
+  db.prepare("UPDATE license_state SET license_json=NULL, license_status='trial' WHERE id=1").run();
+}
+
+module.exports = { parseTs, PRODUCT, deviceCode, deviceCodes, verifyLicense, state, activate, deactivate, canonical, publicKey, fingerprints };

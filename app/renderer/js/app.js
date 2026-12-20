@@ -1,0 +1,1896 @@
+'use strict';
+
+// ------------------------------------------------------------------ api
+const S = { token: null, user: null, boot: null, route: '#/tables', order: null, area: null, cat: null, selItem: null };
+
+async function api(path, opts = {}) {
+  const res = await fetch('/api' + path, {
+    method: opts.method || 'GET',
+    headers: { 'content-type': 'application/json', ...(S.token ? { 'x-token': S.token } : {}) },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) { const e = new Error(data.error || 'خطأ'); e.status = res.status; e.data = data; throw e; }
+  return data;
+}
+
+const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+const $ = (sel, root = document) => root.querySelector(sel);
+
+// ------------------------------------------------------------------ context menu
+// One menu engine for the whole app: anything carrying data-entity="kind:id" answers a
+// right click wherever it appears, on its own screen or inside another one.
+let ctxOpen = false;
+function ctxMenu(x, y, items) {
+  const root = $('#menu-root');
+  root.innerHTML = `<div class="ctx" style="left:${x}px;top:${y}px">${items.map((i) =>
+    i.sep ? '<div class="sep"></div>'
+      : `<button data-i="${i.id}" ${i.disabled ? 'disabled' : ''}>${i.icon || ''}<span>${esc(i.label)}</span>${i.hint ? `<span style="margin-inline-start:auto;font-size:10px;opacity:.7">${esc(i.hint)}</span>` : ''}</button>`).join('')}</div>`;
+  const box = root.querySelector('.ctx');
+  const rect = box.getBoundingClientRect();
+  if (rect.bottom > innerHeight - 8) box.style.top = Math.max(8, y - rect.height) + 'px';
+  if (rect.right > innerWidth - 8) box.style.left = Math.max(8, x - rect.width) + 'px';
+  ctxOpen = true;
+  const close = () => { if (!ctxOpen) return; ctxOpen = false; root.innerHTML = ''; document.removeEventListener('click', close); document.removeEventListener('contextmenu', close); };
+  setTimeout(() => { document.addEventListener('click', close); document.addEventListener('contextmenu', close); }, 0);
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-i]');
+    if (!b || b.disabled) return;
+    const item = items.find((i) => String(i.id) === b.dataset.i);
+    close();
+    if (item && item.action) item.action();
+  });
+}
+
+// ------------------------------------------------------------------ form modal
+function formModal({ title, fields, values = {}, submitLabel = 'حفظ', onSubmit }) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay"><div class="modal" style="width:520px">
+    <header><h2>${esc(title)}</h2><button class="x" data-close>×</button></header>
+    <div class="body">
+      <div class="fm-grid">${fields.map((f) => {
+        const v = values[f.key] == null ? (f.value == null ? '' : f.value) : values[f.key];
+        if (f.type === 'select') return `<div class="form-row"><label>${esc(f.label)}</label>
+          <select data-f="${f.key}">${f.options.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(v) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></div>`;
+        if (f.type === 'check') return `<div class="form-row"><label>${esc(f.label)}</label>
+          <label style="display:flex;gap:8px;align-items:center;font-weight:700"><input type="checkbox" data-f="${f.key}" ${v ? 'checked' : ''} style="width:auto"> ${esc(f.hint || '')}</label></div>`;
+        if (f.type === 'textarea') return `<div class="form-row"><label>${esc(f.label)}</label><textarea rows="3" data-f="${f.key}">${esc(v)}</textarea></div>`;
+        if (f.type === 'info') return `<div class="form-row"><label>${esc(f.label)}</label>
+          <div data-info="${f.key}" style="font-size:13px;padding:2px 0">${f.value == null ? '' : f.value}</div></div>`;
+        if (f.type === 'photo') return `<div class="form-row"><label>${esc(f.label)}</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <img data-preview="${f.key}" src="${esc(v || '')}" style="width:46px;height:46px;object-fit:cover;border-radius:6px;border:1px solid #D9DCE6;${v ? '' : 'display:none'}">
+            <input type="file" accept="image/*" data-photo="${f.key}" style="display:none">
+            <button type="button" class="btn ghost" data-pickphoto="${f.key}">اختار صورة</button>
+            <span style="font-size:11px;color:#6B7280">JPG أو PNG، أقل من ١٫٥ ميجا</span>
+          </div></div>`;
+        return `<div class="form-row"><label>${esc(f.label)}</label><input data-f="${f.key}" value="${esc(v)}" ${f.type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+      }).join('')}</div>
+      <div id="fm-msg" style="margin-top:8px"></div>
+    </div>
+    <div class="foot"><button class="btn green" id="fm-save">${esc(submitLabel)}</button><button class="btn ghost" data-close>إلغاء</button></div>
+  </div></div>`;
+  root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+  const photos = {};
+  root.querySelectorAll('[data-pickphoto]').forEach((b) => b.onclick = () => root.querySelector(`[data-photo="${b.dataset.pickphoto}"]`).click());
+  root.querySelectorAll('[data-photo]').forEach((inp) => inp.onchange = () => {
+    const file = inp.files[0];
+    if (!file) return;
+    if (file.size > 1.5e6) return alert('الصورة كبيرة — خليها أقل من ١٫٥ ميجا');
+    const rd = new FileReader();
+    rd.onload = () => {
+      photos[inp.dataset.photo] = rd.result;
+      const img = root.querySelector(`[data-preview="${inp.dataset.photo}"]`);
+      img.src = rd.result; img.style.display = '';
+    };
+    rd.readAsDataURL(file);
+  });
+  $('#fm-save').onclick = async () => {
+    const out = {};
+    root.querySelectorAll('[data-f]').forEach((el2) => {
+      const k = el2.dataset.f;
+      out[k] = el2.type === 'checkbox' ? (el2.checked ? 1 : 0) : el2.value;
+      const f = fields.find((x) => x.key === k);
+      if (f && f.type === 'number' && out[k] !== '') out[k] = Number(out[k]);
+    });
+    try { await onSubmit(out, photos); root.innerHTML = ''; }
+    catch (e) { $('#fm-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+  };
+}
+
+async function pickFrom(title, list, labelOf) {
+  return new Promise((resolve) => {
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="overlay"><div class="modal" style="width:440px">
+      <header><h2>${esc(title)}</h2><button class="x" data-close>×</button></header>
+      <div class="body" style="padding:8px">${list.map((x) => `<button class="btn ghost" data-pick="${x.id}" style="width:100%;justify-content:flex-start;margin-bottom:5px">${esc(labelOf(x))}</button>`).join('')}</div>
+    </div></div>`;
+    const close = () => { root.innerHTML = ''; };
+    root.querySelector('[data-close]').onclick = () => { close(); resolve(null); };
+    root.querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => { const v = list.find((x) => String(x.id) === b.dataset.pick); close(); resolve(v); });
+  });
+}
+
+// ------------------------------------------------------------------ icons
+const ICON = {
+  tables: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></svg>',
+  orders: '<svg viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v16l-3-2-2 2-2-2-2 2-3-2V5a2 2 0 0 1 2-2Z"/><path d="M9 8h6M9 12h6"/></svg>',
+  cashier: '<svg viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="11" rx="2"/><path d="M7 9V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M8 14h4"/></svg>',
+  menu: '<svg viewBox="0 0 24 24"><path d="M5 4h14v16l-3.5-2-3.5 2-3.5-2L5 20V4Z"/><path d="M9 9h6M9 13h4"/></svg>',
+  kitchen: '<svg viewBox="0 0 24 24"><path d="M4 18h16M6 18V9a6 6 0 0 1 12 0v9"/><path d="M9 5.5c0-1 1-1 1-2M14 5.5c0-1 1-1 1-2"/></svg>',
+  buy: '<svg viewBox="0 0 24 24"><path d="M3 6h18l-2 12H5L3 6Z"/><path d="M8 6a4 4 0 0 1 8 0"/></svg>',
+  reports: '<svg viewBox="0 0 24 24"><path d="M4 20V6M4 20h16"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="4" width="3" height="14"/></svg>',
+  staff: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.2"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+  settings: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.6-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.6V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.6 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>',
+  printer: '<svg viewBox="0 0 24 24"><path d="M7 8V3h10v5"/><rect x="4" y="8" width="16" height="8" rx="2"/><path d="M7 16h10v5H7z"/></svg>',
+  license: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 10h5M7 14h8"/></svg>',
+  lock: '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>',
+  pay: '<svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M2 10h20"/></svg>',
+  send: '<svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2-6-8-2Z"/></svg>',
+  back: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+  cart: '<svg viewBox="0 0 24 24"><circle cx="9" cy="20" r="1.6"/><circle cx="18" cy="20" r="1.6"/><path d="M3 4h2l2.6 11h11L21 7H6"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+};
+const CUP = '<svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>';
+
+// ------------------------------------------------------------------ clock
+function startClock() {
+  const tick = () => {
+    const d = new Date();
+    const days = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+    const months = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+    const pad = (x) => String(x).padStart(2, '0');
+    const c = $('#clock'); const dt = $('#date');
+    if (c) c.textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    if (dt) dt.textContent = `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]} ${d.getFullYear()}`;
+  };
+  tick(); setInterval(tick, 1000);
+}
+
+// ------------------------------------------------------------------ login
+const ROLE_AR = { owner: 'صاحب المحل', manager: 'مدير', cashier: 'كاشير', waiter: 'ويتر', kitchen: 'مطبخ' };
+
+async function screenLogin() {
+  const users = await fetch('/api/users').then((r) => r.json()).catch(() => ({ users: [] }));
+  const list = users.users && users.users.length ? users.users : [
+    { id: 1, name: 'عمر', role: 'owner' }, { id: 2, name: 'مدير الفرع', role: 'manager' }, { id: 3, name: 'كاشير ١', role: 'cashier' },
+  ];
+  let sel = list[0];
+  const app = $('#app');
+  app.innerHTML = `<div class="login"><div class="card">
+    <div class="logo">${CUP}</div>
+    <h1>Smart ResCafe</h1>
+    <p class="sub">اختار المستخدم واكتب الرقم السري</p>
+    <div class="users" id="users">${list.map((u) => `<button class="user-card${u.id === sel.id ? ' sel' : ''}" data-id="${u.id}">
+      <div class="av">${esc(u.name.slice(0, 1))}</div><div><b>${esc(u.name)}</b></div><div class="rl">${ROLE_AR[u.role] || u.role}</div></button>`).join('')}</div>
+    <div class="pinrow"><input id="pin" type="password" inputmode="numeric" placeholder="••••" autofocus><button class="btn amber" id="go">دخول</button></div>
+    <div class="err" id="err"></div>
+    <div style="margin-top:14px;text-align:center;color:#9AA0AE;font-size:11px" id="login-foot"></div>
+  </div></div>`;
+  $('#users', app).addEventListener('click', (e) => {
+    const b = e.target.closest('.user-card'); if (!b) return;
+    sel = list.find((u) => u.id === Number(b.dataset.id));
+    app.querySelectorAll('.user-card').forEach((x) => x.classList.toggle('sel', x === b));
+    $('#pin').focus();
+  });
+  const submit = async () => {
+    try {
+      const r = await api('/login', { method: 'POST', body: { userId: sel.id, pin: $('#pin').value } });
+      S.token = r.token; S.user = r.user;
+      sessionStorage.setItem('srcf_token', r.token);
+      await boot(); go('#/tables');
+    } catch (e) { $('#err').textContent = e.message; }
+  };
+  $('#go').onclick = submit;
+  $('#pin').onkeydown = (e) => { if (e.key === 'Enter') submit(); };
+  $('#pin').focus();
+  fetch('/api/license').then((r) => r.json()).then((l) => {
+    const f = $('#login-foot');
+    if (f) f.textContent = `Smart ResCafe ${l.version} · كود الجهاز ${l.deviceCode}`;
+  }).catch(() => {});
+}
+
+// ------------------------------------------------------------------ shell
+async function boot() {
+  S.boot = await api('/boot');
+  S.user = S.boot.user;
+}
+
+function sidebarItems() {
+  const items = [
+    { href: '#/tables', icon: ICON.tables, label: 'الطاولات', badge: S.boot && S.boot.openOrders, perm: 'tables' },
+    { href: '#/orders', icon: ICON.orders, label: 'الطلبات المفتوحة', perm: 'orders' },
+    { href: '#/pos', icon: ICON.cashier, label: 'كاشير سريع', perm: 'pos' },
+    { href: '#/menu', icon: ICON.menu, label: 'المنيو والأصناف', perm: 'menu' },
+    { href: '#/kitchen', icon: ICON.kitchen, label: 'المطبخ', perm: 'kitchen' },
+    { href: '#/buy', icon: ICON.buy, label: 'المخزون والمواد', perm: 'stock' },
+    { href: '#/profit', icon: ICON.reports, label: 'الأرباح', perm: 'profit' },
+    { href: '#/reports', icon: ICON.reports, label: 'التقارير', perm: 'reports' },
+    { href: '#/purchases', icon: ICON.buy, label: 'المشتريات', perm: 'purchases' },
+    { href: '#/customers', icon: ICON.staff, label: 'العملاء والولاء', perm: 'customers' },
+    { href: '#/reservations', icon: ICON.clock, label: 'الحجوزات', perm: 'reservations' },
+    { href: '#/delivery', icon: ICON.cart, label: 'التوصيل', perm: 'delivery' },
+    { href: '#/staff', icon: ICON.staff, label: 'الموظفين والورديات', perm: 'staff' },
+    { href: '#/roles', icon: ICON.lock, label: 'الصلاحيات', perm: 'staff' },
+    { href: '#/settings', icon: ICON.settings, label: 'الإعدادات', perm: 'settings' },
+    { href: '#/printers', icon: ICON.printer, label: 'الطابعات', perm: 'settings' },
+    { href: '#/license', icon: ICON.license, label: 'الترخيص', perm: 'license' },
+  ];
+  // the sidebar only offers what the role can actually open; the API refuses the rest anyway
+  const perms = (S.boot && S.boot.perms) || [];
+  return items.filter((i) => !i.perm || perms.includes(i.perm));
+}
+
+function shell(contentHtml, activeHref) {
+  const lic = S.boot.license || {};
+  // The trial is silent: no banner and no remaining days in the shell. A paid licence
+  // shows its validity, and a locked copy says so.
+  const licChip = lic.mode === 'licensed'
+    ? `<div class="chip"><span class="dot"></span>${lic.lifetime ? 'ترخيص مدى الحياة' : `الترخيص ساري حتى ${esc(lic.expiresAt || '')}`}</div>`
+    : lic.mode === 'trial'
+      ? ''
+      : `<div class="chip warn"><span class="dot"></span>الكتابة مقفولة</div>`;
+  return `<div class="shell">
+    <div class="topbar">
+      <div class="brand"><span class="ic">${CUP}</span>Smart ResCafe</div>
+      <div class="tabs">
+        <button class="tab ${activeHref === '#/tables' ? 'active' : ''}" data-go="#/tables">الطاولات</button>
+        <button class="tab ${activeHref === '#/pos' ? 'active' : ''}" data-go="#/pos">الكاشير</button>
+        <button class="tab ${activeHref === '#/orders' ? 'active' : ''}" data-go="#/orders">الطلبات</button>
+      </div>
+      <div class="spacer"></div>
+      ${licChip}
+      <div class="chip"><span class="dot"></span>${esc(S.boot.branch ? S.boot.branch.name : 'الفرع الرئيسي')}</div>
+      <div class="chip">${esc(S.user ? S.user.name : '')} · ${ROLE_AR[S.user && S.user.role] || ''}</div>
+      <button class="btn ghost" data-act="logout" style="padding:5px 10px">خروج</button>
+    </div>
+    <aside class="sidebar">
+      <div class="shop"><b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span>${esc(S.boot.settings.restaurant_phone || '')}</span></div>
+      <nav>${sidebarItems().map((i) => `<a href="${i.href}" class="${i.href === activeHref ? 'active' : ''} ${i.soon ? 'locked' : ''}">${i.icon}<span>${i.label}</span>${i.soon ? `<span class="badge">${i.soon}</span>` : ''}</a>`).join('')}</nav>
+    </aside>
+    <div class="rail">
+      <button class="b-blue" data-go="#/tables" title="الطاولات">${ICON.tables}</button>
+      <button class="b-blue" data-go="#/pos" title="كاشير سريع">${ICON.cashier}</button>
+      <button class="b-pink" data-go="#/orders" title="الطلبات">${ICON.orders}</button>
+      <div class="sep"></div>
+      <button class="b-gold" data-act="search" title="بحث صنف">${ICON.search}</button>
+      <button class="b-gold" data-act="print-test" title="طباعة تجربة">${ICON.printer}</button>
+      <div class="sep"></div>
+      <button class="b-blue" data-act="logout" title="خروج">${ICON.lock}</button>
+    </div>
+    <main class="main" id="main">${contentHtml}</main>
+    <div class="statusbar">
+      <span id="clock" class="clock">--:--:--</span>
+      <span class="sep">|</span>
+      <span id="date">—</span>
+      <span class="sep">|</span>
+      <span>${esc(S.user ? S.user.name : '')}</span>
+      <span class="sep">|</span>
+      <span>${esc(S.boot.branch ? S.boot.branch.name : '')}</span>
+      <div class="right">
+        <span>F1 طاولات · F2 كاشير · F3 دفع · F4 طباعة</span>
+        <span class="sep">|</span>
+        <span>Smart ResCafe ${esc(S.boot.version || '')}</span>
+      </div>
+    </div>
+  </div>`;
+}
+
+function mountShell(html, active) {
+  if (S.timer) { clearInterval(S.timer); S.timer = null; }
+  $('#app').innerHTML = shell(html, active);
+  startClock();
+  document.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => go(b.dataset.go));
+  const lo = document.querySelector('[data-act="logout"]');
+  if (lo) lo.onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} S.token = null; sessionStorage.removeItem('srcf_token'); screenLogin(); };
+}
+
+// ------------------------------------------------------------------ tables
+async function screenTables() {
+  const data = await api('/tables');
+  const area = S.area || (data.areas[0] && data.areas[0].name);
+  const list = data.tables.filter((t) => { const a = data.areas.find((x) => x.id === t.area_id); return !a || a.name === area; });
+  const html = `
+  <div class="strip">
+    <span class="stat">فاضي <b>${data.free}</b></span>
+    <span class="stat">مشغول <b>${data.busy}</b></span>
+    <span class="stat">إجمالي الطاولات <b>${data.tables.length}</b></span>
+    <div class="spacer"></div>
+    <button class="btn lime" data-act="new-takeaway">طلب تيك أواي</button>
+    <button class="btn ghost" data-act="new-delivery">طلب دليفري</button>
+    <button class="btn ghost" data-act="new-table">إضافة طاولة</button>
+    <button class="btn amber" data-act="refresh">تحديث</button>
+  </div>
+  <div class="tables-wrap">
+    <div class="area-tabs">${data.areas.map((a) => `<button data-area="${esc(a.name)}" class="${a.name === area ? 'active' : ''}">${esc(a.name)}</button>`).join('')}</div>
+    <div class="table-grid" id="tgrid">
+      ${list.map((t) => `<div class="ttile ${t.status} ${t.shape}" data-id="${t.id}" data-entity="table:${t.id}">
+        <span class="tag">${t.status === 'occupied' ? 'مشغول' : t.status === 'reserved' ? 'محجوز' : t.status === 'cleaning' ? 'تنظيف' : 'فاضي'}</span>
+        <div class="nm"><span class="shape"></span>${esc(t.name)}</div>
+        <div class="seats">${t.seats} أفراد</div>
+        ${t.order ? `<div class="amt">${money(t.order.total)}</div><div class="tm">${esc(t.order.created_at.slice(11, 16))} · #${esc(t.order.number)}</div>` : '<div class="tm">اضغط لفتح طلب</div>'}
+      </div>`).join('')}
+    </div>
+  </div>`;
+  mountShell(html, '#/tables');
+  document.querySelectorAll('[data-area]').forEach((b) => b.onclick = () => { S.area = b.dataset.area; screenTables(); });
+  document.querySelector('[data-act="refresh"]').onclick = () => screenTables();
+  document.querySelector('[data-act="new-takeaway"]').onclick = async () => {
+    const r = await api('/orders', { method: 'POST', body: { type: 'takeaway' } });
+    S.order = r.order; go('#/pos');
+  };
+  const grid = $('#tgrid');
+  grid.addEventListener('click', async (e) => {
+    const tile = e.target.closest('.ttile'); if (!tile) return;
+    const t = list.find((x) => x.id === Number(tile.dataset.id));
+    if (t.order) { S.order = (await api('/orders/' + t.order.id)).order; go('#/pos'); return; }
+    const r = await api('/orders', { method: 'POST', body: { tableId: t.id, type: 'dine_in', guests: t.seats } });
+    S.order = r.order; go('#/pos');
+  });
+  document.querySelector('[data-act="new-table"]').onclick = () => editTable(null, data.areas);
+  document.querySelector('[data-act="new-delivery"]').onclick = () => formModal({
+    title: 'طلب دليفري',
+    fields: [
+      { key: 'name', label: 'اسم العميل' },
+      { key: 'phone', label: 'التليفون' },
+      { key: 'address', label: 'العنوان', type: 'textarea' },
+    ],
+    submitLabel: 'فتح الطلب',
+    onSubmit: async (v) => {
+      let customerId = null;
+      if (v.phone) {
+        const existing = (await api('/customers')).customers.find((c) => c.phone === v.phone);
+        const c = existing || (await api('/customers', { method: 'POST', body: v })).customer;
+        customerId = c.id;
+      }
+      const r = await api('/orders', { method: 'POST', body: { type: 'delivery', customerId, deliveryAddress: v.address, guests: 1 } });
+      S.order = r.order; S.sel = new Set(); go('#/pos');
+    },
+  });
+}
+
+function tableMenu(t) {
+  const busy = !!t.order;
+  return [
+    { id: 'open', icon: ICON.orders, label: busy ? 'فتح الطلب' : 'فتح طلب جديد', action: async () => {
+        if (t.order) S.order = (await api('/orders/' + t.order.id)).order;
+        else { const r = await api('/orders', { method: 'POST', body: { tableId: t.id, type: 'dine_in', guests: t.seats } }); S.order = r.order; }
+        go('#/pos');
+      } },
+    { id: 'pay', icon: ICON.pay, label: 'الدفع', disabled: !busy, action: async () => {
+        S.order = (await api('/orders/' + t.order.id)).order; go('#/pos'); setTimeout(() => payModal(), 150);
+      } },
+    { id: 'print', icon: ICON.printer, label: 'طباعة الحساب', disabled: !busy, action: async () => {
+        const r = await api('/orders/' + t.order.id + '/print', { method: 'POST' }); toastPrint(r);
+      } },
+    { sep: true },
+    { id: 'move', icon: ICON.orders, label: 'نقل لطاولة تانية', disabled: !busy, action: () => moveOrderTo(t.order.id) },
+    { id: 'merge', icon: ICON.orders, label: 'دمج مع طاولة تانية', disabled: !busy, action: () => mergeOrder(t.order.id) },
+    { id: 'split', icon: ICON.orders, label: 'تقسيم الفاتورة', disabled: !busy, action: async () => {
+        S.order = (await api('/orders/' + t.order.id)).order; S.sel = new Set(); go('#/pos'); toast('اختار الأسطر اللي هتتقسم (كليك مع Ctrl) وبعدين «تقسيم»');
+      } },
+    { sep: true },
+    { id: 'edit', icon: ICON.settings, label: 'تعديل الطاولة', action: () => editTable(t) },
+    { id: 'reserve', icon: ICON.clock, label: t.status === 'reserved' ? 'إلغاء الحجز' : 'حجز الطاولة', disabled: busy,
+      action: async () => { await api('/tables/' + t.id, { method: 'PATCH', body: { status: t.status === 'reserved' ? 'free' : 'reserved' } }); screenTables(); } },
+    { id: 'clean', icon: ICON.settings, label: 'تحديد كتنظيف', disabled: busy,
+      action: async () => { await api('/tables/' + t.id, { method: 'PATCH', body: { status: 'cleaning' } }); screenTables(); } },
+    { id: 'del', icon: ICON.lock, label: 'حذف الطاولة', disabled: busy, action: async () => {
+        if (!confirm('حذف ' + t.name + '؟')) return;
+        try { await api('/tables/' + t.id, { method: 'DELETE' }); screenTables(); } catch (e) { toast(e.message, true); }
+      } },
+    { id: 'void', icon: ICON.lock, label: 'إلغاء الطلب', disabled: !busy, action: async () => {
+        if (!confirm('إلغاء الطلب بالكامل؟')) return;
+        await api('/orders/' + t.order.id + '/void', { method: 'POST' }); screenTables();
+      } },
+  ];
+}
+
+function itemMenu(item) {
+  return [
+    { id: 'add', icon: ICON.plus, label: 'إضافة للطلب الحالي', disabled: !S.order, action: async () => {
+        const r = await api('/orders/' + S.order.id + '/items', { method: 'POST', body: { itemId: item.id, qty: 1 } });
+        S.order = r.order; screenPos();
+      } },
+    { id: 'recipe', icon: ICON.menu, label: 'الوصفة والتكلفة', action: () => recipeModal(item.id) },
+    { id: 'mods', icon: ICON.plus, label: 'الإضافات (جبنة، حار…)', action: () => modifiersModal(item.id, item.name) },
+    { id: 'edit', icon: ICON.settings, label: 'تعديل الصنف', action: () => editItem(item) },
+    { id: 'price', icon: ICON.settings, label: 'تغيير السعر', action: () => editItem(item, ['price']) },
+    { sep: true },
+    { id: 'hide', icon: ICON.lock, label: item.active ? 'إخفاء من المنيو' : 'إرجاع للمنيو', action: async () => {
+        await api('/items/' + item.id, { method: 'PATCH', body: { active: item.active ? 0 : 1 } });
+        toast(item.active ? 'اتخفي من المنيو' : 'رجع للمنيو'); go(location.hash);
+      } },
+    { id: 'del', icon: ICON.lock, label: 'حذف الصنف', action: async () => {
+        if (!confirm('حذف ' + item.name + '؟ لو اتباع قبل كده هيختفي بس.')) return;
+        const r = await api('/items/' + item.id, { method: 'DELETE' });
+        toast(r.hidden ? 'الصنف اتباع قبل كده، فاتخفي مش اتمسح' : 'اتمسح'); go(location.hash);
+      } },
+  ];
+}
+
+function lineMenu(line) {
+  return [
+    { id: 'qty', icon: ICON.plus, label: 'تعديل الكمية', action: async () => {
+        const v = prompt('الكمية', line.qty); if (v == null) return;
+        const r = await api('/order-items/' + line.id, { method: 'PATCH', body: { qty: Number(v) } }); S.order = r.order; screenPos();
+      } },
+    { id: 'note', icon: ICON.settings, label: 'ملاحظة على الصنف', action: async () => {
+        const v = prompt('ملاحظة', line.notes || ''); if (v == null) return;
+        const r = await api('/order-items/' + line.id, { method: 'PATCH', body: { notes: v } }); S.order = r.order; screenPos();
+      } },
+    { id: 'send', icon: ICON.send, label: 'إرسال للمطبخ', action: async () => {
+        await api('/order-items/' + line.id + '/send', { method: 'POST' });
+        S.order = (await api('/orders/' + line.order_id)).order; screenPos(); toast('اتبعت للمطبخ');
+      } },
+    { sep: true },
+    { id: 'split', icon: ICON.orders, label: 'تقسيم السطر لفاتورة لوحده', action: async () => {
+        const r = await api('/orders/' + line.order_id + '/split', { method: 'POST', body: { lineIds: [line.id] } });
+        S.order = r.order; screenPos(); toast('اتقسم — فاتورة #' + r.split.number);
+      } },
+    { id: 'del', icon: ICON.lock, label: 'إلغاء السطر', action: async () => {
+        const r = await api('/order-items/' + line.id, { method: 'DELETE' }); S.order = r.order; screenPos();
+      } },
+  ];
+}
+
+function orderMenu(o) {
+  return [
+    { id: 'open', icon: ICON.orders, label: 'فتح الطلب', action: async () => { S.order = (await api('/orders/' + o.id)).order; go('#/pos'); } },
+    { id: 'pay', icon: ICON.pay, label: 'الدفع', action: async () => { S.order = (await api('/orders/' + o.id)).order; go('#/pos'); setTimeout(() => payModal(), 150); } },
+    { id: 'print', icon: ICON.printer, label: 'طباعة', action: async () => toastPrint(await api('/orders/' + o.id + '/print', { method: 'POST' })) },
+    { sep: true },
+    { id: 'move', icon: ICON.orders, label: 'نقل لطاولة', action: () => moveOrderTo(o.id) },
+    { id: 'merge', icon: ICON.orders, label: 'دمج في طلب تاني', action: () => mergeOrder(o.id) },
+    { id: 'disc', icon: ICON.settings, label: 'خصم', action: () => discountModal(o.id) },
+    { id: 'hold', icon: ICON.clock, label: o.status === 'held' ? 'استرجاع الطلب' : 'تعليق الطلب', action: async () => {
+        await api('/orders/' + o.id + '/' + (o.status === 'held' ? 'recall' : 'hold'), { method: 'POST' }); go(location.hash);
+      } },
+    { sep: true },
+    { id: 'void', icon: ICON.lock, label: 'إلغاء الطلب', action: async () => {
+        if (!confirm('إلغاء الطلب #' + o.number + '؟')) return;
+        await api('/orders/' + o.id + '/void', { method: 'POST' }); go(location.hash);
+      } },
+  ];
+}
+
+function printerMenu(p) {
+  return [
+    { id: 'test', icon: ICON.printer, label: 'طباعة تجربة', action: async () => {
+        const r = await fetch('/api/printers/' + p.id + '/test', { method: 'POST', headers: { 'x-token': S.token } }).then((x) => x.json());
+        toastPrint(r); go('#/printers');
+      } },
+    { id: 'default', icon: ICON.settings, label: 'خليها الافتراضية', disabled: !!p.is_default, action: async () => {
+        await api('/printers/' + p.id, { method: 'PATCH', body: { is_default: 1 } }); go('#/printers');
+      } },
+    { id: 'edit', icon: ICON.settings, label: 'تعديل الإعدادات', action: () => editPrinter(p) },
+    { id: 'del', icon: ICON.lock, label: 'حذف الطابعة', action: async () => {
+        if (!confirm('حذف ' + p.name + '؟')) return;
+        await api('/printers/' + p.id, { method: 'DELETE' }); go('#/printers');
+      } },
+  ];
+}
+
+function categoryMenu(c) {
+  return [
+    { id: 'edit', icon: ICON.settings, label: 'تعديل التصنيف', action: () => editCategory(c) },
+    { id: 'add', icon: ICON.plus, label: 'إضافة صنف في التصنيف', action: () => editItem(null, null, c.id) },
+    { id: 'del', icon: ICON.lock, label: 'حذف التصنيف', action: async () => {
+        if (!confirm('حذف التصنيف ' + c.name + '؟')) return;
+        await api('/categories/' + c.id, { method: 'PATCH', body: { active: 0 } }); toast('التصنيف اتخفي'); go(location.hash);
+      } },
+  ];
+}
+
+const ENTITY = {
+  ticket: { menu: (t) => [
+      { id: 'prep', icon: ICON.kitchen, label: 'بيتجهز', disabled: t.status === 'preparing', action: async () => { await api('/kitchen/' + t.id, { method: 'POST', body: { status: 'preparing' } }); go('#/kitchen'); } },
+      { id: 'ready', icon: ICON.kitchen, label: 'جاهز', disabled: t.status === 'ready', action: async () => { await api('/kitchen/' + t.id, { method: 'POST', body: { status: 'ready' } }); go('#/kitchen'); } },
+      { id: 'served', icon: ICON.kitchen, label: 'اتقدم', action: async () => { await api('/kitchen/' + t.id, { method: 'POST', body: { status: 'served' } }); go('#/kitchen'); } },
+    ], load: async (id) => (await api('/kitchen')).tickets.find((x) => x.id === id) },
+  stock: { menu: (x) => [
+      { id: 'edit', icon: ICON.settings, label: 'تعديل المادة', action: () => stockModal(x) },
+      { id: 'in', icon: ICON.plus, label: 'إضافة كمية (شراء)', action: () => stockMove(x, 1) },
+      { id: 'out', icon: ICON.lock, label: 'خصم كمية (تالف)', action: () => stockMove(x, -1) },
+    ], load: async (id) => (await api('/stock')).stock.find((x) => x.id === id) },
+  table: { menu: (row) => tableMenu(row), load: async (id) => {
+      const d = await api('/tables'); const t = d.tables.find((x) => x.id === id); return t; } },
+  item: { menu: itemMenu, load: async (id) => dbItem(id) },
+  line: { menu: lineMenu, load: async (id) => (S.order ? S.order.items.find((x) => x.id === id) : null) },
+  order: { menu: orderMenu, load: async (id) => (await api('/orders/' + id)).order },
+  printer: { menu: printerMenu, load: async (id) => (await api('/printers')).printers.find((x) => x.id === id) },
+  category: { menu: categoryMenu, load: async (id) => (await api('/menu')).categories.find((x) => x.id === id) },
+  customer: { menu: (c) => [
+      { id: 'edit', icon: ICON.staff, label: 'تعديل العميل', action: () => customerForm(c) },
+      { id: 'stmt', icon: ICON.reports, label: 'كشف الحساب', action: () => customerStatement(c) },
+      { id: 'points', icon: ICON.plus, label: 'تعديل النقاط', action: () => customerMoveForm(c, 'points') },
+      { id: 'credit', icon: ICON.pay, label: 'تسديد رصيد', action: () => customerMoveForm(c, 'credit') },
+      { sep: true },
+      { id: 'del', icon: ICON.lock, label: 'حذف العميل', action: async () => {
+          try { await api('/customers/' + c.id, { method: 'DELETE' }); toast('العميل اتمسح'); screenCustomers(); }
+          catch (e) { toast(e.message, true); } } },
+    ], load: async (id) => (await api('/customers/' + id)).customer },
+  reservation: { menu: (r) => [
+      { id: 'edit', icon: ICON.settings, label: 'تعديل الحجز', action: () => reservationForm(r, (r.at || '').slice(0, 10), []) },
+      { id: 'seat', icon: ICON.tables, label: 'جلوس', disabled: r.status === 'seated', action: () => reservationStatus(r, 'seated') },
+      { id: 'done', icon: ICON.orders, label: 'خلص', disabled: r.status === 'done', action: () => reservationStatus(r, 'done') },
+      { id: 'cancel', icon: ICON.lock, label: 'إلغاء الحجز', action: () => reservationStatus(r, 'cancelled') },
+      { id: 'noshow', icon: ICON.clock, label: 'مجاش', action: () => reservationStatus(r, 'no_show') },
+      { sep: true },
+      { id: 'del', icon: ICON.lock, label: 'حذف الحجز', action: async () => { await api('/reservations/' + r.id, { method: 'DELETE' }); toast('اتمسح'); screenReservations(); } },
+    ], load: async (id) => (await api('/reservations/' + id)).reservation },
+  zone: { menu: (z) => [
+      { id: 'edit', icon: ICON.settings, label: 'تعديل المنطقة', action: () => zoneForm(z) },
+      { id: 'del', icon: ICON.lock, label: 'إيقاف المنطقة', action: async () => { await api('/zones/' + z.id, { method: 'DELETE' }); toast('اتوقفت'); screenDelivery(); } },
+    ], load: async (id) => (await api('/zones')).zones.find((x) => x.id === id) },
+  driver: { menu: (d) => [
+      { id: 'edit', icon: ICON.settings, label: 'تعديل الدرايفر', action: async () => driverForm(d, (await api('/zones')).zones) },
+      { id: 'del', icon: ICON.lock, label: 'إيقاف الدرايفر', action: async () => { await api('/drivers/' + d.id, { method: 'DELETE' }); toast('اتوقف'); screenDelivery(); } },
+    ], load: async (id) => (await api('/drivers')).drivers.find((x) => x.id === id) },
+};
+let itemCache = {};
+async function dbItem(id) {
+  if (itemCache[id]) return itemCache[id];
+  const menu = await api('/menu');
+  menu.items.forEach((i) => { itemCache[i.id] = i; });
+  return itemCache[id];
+}
+
+document.addEventListener('contextmenu', async (e) => {
+  const host = e.target.closest('[data-entity]');
+  if (!host) return;
+  e.preventDefault();
+  const [kind, id] = host.dataset.entity.split(':');
+  const spec = ENTITY[kind];
+  if (!spec) return;
+  const row = await spec.load(Number(id));
+  if (!row) return;
+  ctxMenu(e.clientX, e.clientY, spec.menu(row));
+});
+
+// ------------------------------------------------------------------ POS
+async function screenPos() {
+  if (!S.order) {
+    mountShell(`<div class="page"><div class="panel"><h3>مفيش طلب مفتوح</h3><div style="padding:20px">
+      افتح طلب من الطاولات أو ابدأ طلب تيك أواي.</div></div></div>`, '#/pos');
+    return;
+  }
+  const [menu, orderData] = await Promise.all([api('/menu'), api('/orders/' + S.order.id)]);
+  const order = orderData.order;
+  S.order = order;
+  if (!S.sel) S.sel = new Set();
+  const cats = menu.categories;
+  const cat = S.cat || (cats[0] && cats[0].id);
+  const items = (cats.find((c) => c.id === cat) || { items: [] }).items;
+  const html = `
+  <div class="strip">
+    <span class="stat">${order.table_name ? esc(order.table_name) : order.type === 'takeaway' ? 'تيك أواي' : 'طلب'}</span>
+    <span class="stat">فاتورة <b>#${esc(order.number)}</b></span>
+    <span class="stat">أصناف <b>${order.items.filter((i) => i.status !== 'void').length}</b></span>
+    <div class="spacer"></div>
+    ${order.type === 'delivery' ? `<button class="btn ghost" data-act="delivery">${ICON.cart} ${order.zone_name ? esc(order.zone_name) + ' · ' + money(order.delivery_fee) : 'توصيل'}</button>` : ''}
+    <button class="btn ghost" data-act="back">${ICON.back} رجوع للطاولات</button>
+  </div>
+  <div class="pos">
+    <div class="center">
+      <div class="cats">${cats.map((c) => `<button data-cat="${c.id}" class="${c.id === cat ? 'active' : ''}">${esc(c.name)}</button>`).join('')}</div>
+      <div class="items" id="items">${items.map((i) => `<button class="item" data-item="${i.id}" data-entity="item:${i.id}">
+        ${i.image ? `<span class="thumb" style="background-image:url('${esc(i.image)}')"></span>` : ''}
+        <span class="nm">${esc(i.name)}</span><span class="code">${esc(i.barcode || '')}</span><span class="pr">${money(i.price)}</span></button>`).join('')}</div>
+    </div>
+    <div class="ord">
+      <div class="grid-hd"><span>كمية</span><span>الصنف</span><span>سعر</span><span>إجمالي</span><span></span></div>
+      <div class="rows" id="rows">${order.items.length ? order.items.map((i) => `
+        <div class="row ${i.status === 'void' ? 'void' : ''} ${S.sel && S.sel.has(i.id) ? 'sel' : ''}" data-line="${i.id}" data-entity="line:${i.id}">
+          <span class="q">${i.qty}</span>
+          <span><span>${esc(i.name)}</span>${i.modifiers.length ? `<span class="mods">${i.modifiers.map((m) => esc(m.name)).join(' + ')}</span>` : ''}${i.notes ? `<span class="mods">${esc(i.notes)}</span>` : ''}</span>
+          <span>${money(i.unit_price)}</span>
+          <span class="t">${money(i.line_total)}</span>
+          <span class="x" data-del="${i.id}">×</span>
+        </div>`).join('') : '<div class="empty">اختار أصناف من النص</div>'}</div>
+    </div>
+    <div class="summary">
+      <div class="box">
+        <div class="line"><span>إجمالي الأصناف</span><b>${money(order.subtotal)}</b></div>
+        <div class="line"><span>خدمة ${order.service_rate}%</span><b>${money(order.service_total)}</b></div>
+        <div class="line"><span>ضريبة ${order.tax_rate}%</span><b>${money(order.tax_total)}</b></div>
+      </div>
+      <div class="grand"><span>الإجمالي</span><b>${money(order.total)}</b></div>
+      <div class="keypad">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0, '00', '.'].map((k) => `<button data-key="${k}">${k}</button>`).join('')}
+      </div>
+      <div class="actions">
+        <button class="btn green wide" data-act="pay">${ICON.pay} دفع</button>
+        <button class="btn lime" data-act="send">${ICON.send} للمطبخ</button>
+        <button class="btn ghost" data-act="print">${ICON.printer} طباعة</button>
+        <button class="btn ghost" data-act="split">${ICON.orders} تقسيم</button>
+        <button class="btn ghost" data-act="merge">${ICON.orders} دمج</button>
+        <button class="btn ghost" data-act="move">${ICON.orders} نقل</button>
+        <button class="btn ghost" data-act="discount">${ICON.settings} خصم</button>
+        <button class="btn ghost" data-act="hold">${ICON.clock} تعليق</button>
+        <button class="btn ghost wide" data-act="receipt">معاينة الفاتورة</button>
+      </div>
+    </div>
+  </div>`;
+  mountShell(html, '#/pos');
+  document.querySelector('[data-act="back"]').onclick = () => go('#/tables');
+  const delBtn = document.querySelector('[data-act="delivery"]');
+  if (delBtn) delBtn.onclick = async () => {
+    const [z, dr] = await Promise.all([api('/zones'), api('/drivers')]);
+    formModal({
+      title: 'بيانات التوصيل', submitLabel: 'حفظ',
+      fields: [
+        { key: 'zoneId', label: 'المنطقة', type: 'select', options: [{ value: '', label: 'بدون' }, ...z.zones.filter((x) => x.active).map((x) => ({ value: x.id, label: `${x.name} — ${money(x.fee)}` }))] },
+        { key: 'driverId', label: 'الدرايفر', type: 'select', options: [{ value: '', label: 'لسه' }, ...dr.drivers.map((x) => ({ value: x.id, label: x.name }))] },
+        { key: 'deliveryAddress', label: 'العنوان' },
+      ],
+      values: { zoneId: order.zone_id || '', driverId: order.driver_id || '', deliveryAddress: order.delivery_address || '' },
+      onSubmit: async (v) => {
+        S.order = (await api('/orders/' + order.id, { method: 'PATCH', body: {
+          zoneId: v.zoneId ? Number(v.zoneId) : null, driverId: v.driverId ? Number(v.driverId) : null, deliveryAddress: v.deliveryAddress } })).order;
+        toast('بيانات التوصيل اتحفظت');
+        screenPos();
+      },
+    });
+  };
+  document.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = Number(b.dataset.cat); screenPos(); });
+  const addItem = async (itemId, modifiers, note) => {
+    const r = await api('/orders/' + order.id + '/items', { method: 'POST', body: { itemId, qty: 1, modifiers, notes: note } });
+    S.order = r.order; screenPos();
+  };
+  $('#items').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-item]'); if (!b) return;
+    const it = items.find((x) => x.id === Number(b.dataset.item));
+    if (it && it.modifiers && it.modifiers.length) return modifierModal(it, (mods, note) => addItem(it.id, mods, note));
+    addItem(Number(b.dataset.item), [], '');
+  });
+  $('#rows').addEventListener('click', async (e) => {
+    const d = e.target.closest('[data-del]');
+    if (d) { const r = await api('/order-items/' + d.dataset.del, { method: 'DELETE' }); S.order = r.order; screenPos(); return; }
+    const row = e.target.closest('.row'); if (!row) return;
+    const id = Number(row.dataset.line);
+    if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id);
+    row.classList.toggle('sel', S.sel.has(id));
+  });
+  document.querySelector('[data-act="pay"]').onclick = () => payModal();
+  document.querySelector('[data-act="send"]').onclick = async () => {
+    try { const r = await api('/orders/' + order.id + '/send', { method: 'POST' }); S.order = r.order; toastPrint(r.print); screenPos(); }
+    catch (e) { toast(e.message, true); }
+  };
+  document.querySelector('[data-act="print"]').onclick = async () => { const r = await api('/orders/' + order.id + '/print', { method: 'POST' }); toastPrint(r); };
+  document.querySelector('[data-act="receipt"]').onclick = () => receiptModal(order.id);
+  document.querySelector('[data-act="split"]').onclick = () => splitSelected();
+  document.querySelector('[data-act="merge"]').onclick = () => mergeOrder(order.id);
+  document.querySelector('[data-act="move"]').onclick = () => moveOrderTo(order.id);
+  document.querySelector('[data-act="discount"]').onclick = () => discountModal(order.id);
+  document.querySelector('[data-act="hold"]').onclick = async () => {
+    await api('/orders/' + order.id + '/hold', { method: 'POST' });
+    S.order = null; go('#/tables');
+  };
+}
+
+function openModal(title, bodyHtml, width = 620) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay"><div class="modal" style="width:${width}px">
+    <header><h2>${esc(title)}</h2><button class="x" data-close>×</button></header>
+    <div class="body">${bodyHtml}</div></div></div>`;
+  root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+  return root;
+}
+
+async function payModal() {
+  const order = S.order;
+  const data = await api('/customers');
+  const cust = order.customer_id ? data.customers.find((c) => c.id === order.customer_id) : null;
+  const pointValue = Number((S.boot.settings || {}).loyalty_point_value || 0.25);
+  const root = $('#modal-root');
+  let method = 'cash';
+  const maxPoints = cust ? Math.min(Number(cust.points), Math.floor(Number(order.total) / (pointValue || 1))) : 0;
+  root.innerHTML = `<div class="overlay"><div class="modal" style="width:560px">
+    <header><h2>الدفع — فاتورة #${esc(order.number)}</h2><button class="x" data-close>×</button></header>
+    <div class="body">
+      <div class="form-row"><label>العميل</label><select id="pay-cust">
+        <option value="">بدون عميل</option>
+        ${data.customers.map((c) => `<option value="${c.id}" ${order.customer_id === c.id ? 'selected' : ''}>${esc(c.name || 'بدون اسم')} · ${esc(c.phone || '')} · ${c.points} نقطة</option>`).join('')}
+      </select></div>
+      <div class="grand" style="border-radius:8px;border:2px solid #1F2430"><span>المطلوب</span><b id="due">${money(order.total)}</b></div>
+      ${maxPoints > 0 ? `<div class="form-row" style="margin-top:10px"><label>استخدام نقاط (متاح ${maxPoints})</label>
+        <input id="pay-points" value="0" inputmode="numeric"></div>` : ''}
+      <div style="display:flex;gap:6px;margin:12px 0">
+        ${[['cash', 'كاش'], ['card', 'فيزا'], ['wallet', 'محفظة'], ['credit', 'آجل']].map(([k, l]) => `<button class="btn ${k === 'cash' ? 'amber' : 'ghost'}" data-m="${k}" style="flex:1;justify-content:center">${l}</button>`).join('')}
+      </div>
+      <div class="form-row"><label>المدفوع</label><input id="tendered" value="${money(order.total)}" inputmode="decimal"></div>
+      <div class="form-row"><label>الباقي</label><b id="change" style="font-size:20px">0.00</b></div>
+      <div style="display:flex;gap:6px;margin-top:8px">
+        ${[50, 100, 200, 500].map((v) => `<button class="btn ghost" data-quick="${v}" style="flex:1;justify-content:center">${v}</button>`).join('')}
+        <button class="btn ghost" data-quick="exact" style="flex:1;justify-content:center">مظبوط</button>
+      </div>
+      <div id="pay-msg" style="margin-top:10px"></div>
+    </div>
+    <div class="foot"><button class="btn green" id="confirm">تأكيد الدفع وطباعة</button><button class="btn ghost" data-close>إلغاء</button></div>
+  </div></div>`;
+  const tendered = $('#tendered');
+  const pointsInput = $('#pay-points');
+  const dueOf = () => {
+    const pts = pointsInput ? Math.max(0, Math.min(maxPoints, Math.floor(Number(pointsInput.value || 0)))) : 0;
+    return { pts, due: Math.max(0, Math.round((Number(order.total) - pts * pointValue) * 100) / 100) };
+  };
+  const upd = () => {
+    const { due } = dueOf();
+    $('#due').textContent = money(due);
+    $('#change').textContent = money(Math.max(0, Number(tendered.value || 0) - due));
+  };
+  tendered.oninput = upd;
+  if (pointsInput) pointsInput.oninput = () => { const { due } = dueOf(); tendered.value = money(due); upd(); };
+  upd();
+  $('#pay-cust').onchange = async (e) => {
+    await api('/orders/' + order.id, { method: 'PATCH', body: { customerId: Number(e.target.value) || null } });
+    S.order = (await api('/orders/' + order.id)).order;
+    payModal();
+  };
+  root.querySelectorAll('[data-quick]').forEach((b) => b.onclick = () => {
+    tendered.value = b.dataset.quick === 'exact' ? money(dueOf().due) : String(Number(b.dataset.quick));
+    upd();
+  });
+  root.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => {
+    method = b.dataset.m;
+    root.querySelectorAll('[data-m]').forEach((x) => { x.className = 'btn ghost'; x.style.flex = '1'; x.style.justifyContent = 'center'; });
+    b.className = 'btn amber'; b.style.flex = '1'; b.style.justifyContent = 'center';
+  });
+  root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+  $('#confirm').onclick = async () => {
+    try {
+      const { pts, due } = dueOf();
+      const body = { method, tendered: Number(tendered.value || 0), points: pts };
+      if (method === 'credit') { body.tendered = due; }
+      const r = await api('/orders/' + order.id + '/pay', { method: 'POST', body });
+      root.innerHTML = '';
+      S.order = null;
+      await boot();
+      toastPrint(r.print, `تم الدفع. الباقي ${money(r.change)}`);
+      go('#/tables');
+    } catch (e) { $('#pay-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+  };
+}
+
+function receiptModal(orderId, width = 80) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay"><div class="modal">
+    <header><h2>معاينة الفاتورة — ${width} مم</h2><button class="x" data-close>×</button></header>
+    <div class="body" style="background:#EDEFF4"><iframe class="receipt-frame" src="/api/receipt/${orderId}.html?width=${width}&t=${S.token}"></iframe></div>
+    <div class="foot"><button class="btn ghost" data-close>إغلاق</button></div>
+  </div></div>`;
+  root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+}
+
+// ------------------------------------------------------------------ orders list
+async function screenOrders() {
+  const data = await api('/orders-list');
+  const html = `<div class="strip"><span class="stat">طلبات مفتوحة <b>${data.orders.length}</b></span><div class="spacer"></div>
+    <button class="btn amber" data-act="refresh">تحديث</button></div>
+  <div class="page"><div class="panel"><h3>الطلبات المفتوحة</h3>
+    <div class="grid-hd olist-hd"><span>فاتورة</span><span>الطاولة</span><span>النوع</span><span>الإجمالي</span><span>الوقت</span></div>
+    ${data.orders.length ? data.orders.map((o) => `<div class="olist-row" data-order="${o.id}" data-entity="order:${o.id}">
+      <span class="num">#${esc(o.number)}</span><span>${esc(o.table_name || '—')}</span>
+      <span>${o.type === 'dine_in' ? 'صالة' : o.type === 'takeaway' ? 'تيك أواي' : o.type === 'delivery' ? 'دليفري' : o.type}</span>
+      <span class="t">${money(o.total)}</span><span class="num">${esc((o.created_at || '').slice(11, 16))}</span></div>`).join('') : '<div class="empty">مفيش طلبات مفتوحة</div>'}
+  </div></div>`;
+  mountShell(html, '#/orders');
+  document.querySelector('[data-act="refresh"]').onclick = () => screenOrders();
+  document.querySelectorAll('[data-order]').forEach((r) => r.onclick = async () => {
+    S.order = (await api('/orders/' + r.dataset.order)).order; go('#/pos');
+  });
+}
+
+// ------------------------------------------------------------------ menu browse
+async function screenMenu() {
+  const menu = await api('/menu');
+  const html = `<div class="strip"><span class="stat">أصناف <b>${menu.items.length}</b></span><span class="stat">تصنيفات <b>${menu.categories.length}</b></span>
+    <div class="spacer"></div>
+    <button class="btn lime" data-act="new-item">صنف جديد</button>
+    <button class="btn ghost" data-act="new-cat">تصنيف جديد</button>
+    <span style="font-weight:700;font-size:11.5px">كليك يمين على أي صنف أو تصنيف للتعديل</span></div>
+  <div class="page"><div class="panel"><h3>المنيو</h3>
+    ${menu.categories.map((c) => `<div style="padding:8px 10px;border-bottom:1px solid #EDEFF4">
+      <div style="display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:6px" data-entity="category:${c.id}"><span style="width:10px;height:10px;border-radius:3px;background:${c.color || '#888'}"></span>${esc(c.name)}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px">
+        ${c.items.map((i) => `<div style="display:flex;justify-content:space-between;align-items:center;border:1px solid #EDEFF4;border-radius:6px;padding:6px 8px" data-entity="item:${i.id}">
+          <span style="display:flex;flex-direction:column"><span style="display:flex;align-items:center;gap:6px">${i.image ? `<span style="width:22px;height:22px;border-radius:4px;background-size:cover;background-position:center;background-image:url('${esc(i.image)}')"></span>` : ''}${esc(i.name)}</span>
+            <span style="font-size:10px;color:${i.cost ? '#2E9E5B' : '#9AA0AE'}">${i.cost ? 'تكلفة ' + money(i.cost) + ' · ربح ' + money(i.price - i.cost) + ' (' + (i.price ? Math.round((i.price - i.cost) / i.price * 100) : 0) + '%)' : 'مفيش وصفة'}</span></span>
+          <b>${money(i.price)}</b></div>`).join('')}
+      </div></div>`).join('')}
+  </div></div>`;
+  mountShell(html, '#/menu');
+  document.querySelector('[data-act="new-item"]').onclick = () => editItem(null, null, menu.categories[0] && menu.categories[0].id);
+  document.querySelector('[data-act="new-cat"]').onclick = () => editCategory(null);
+}
+
+// ------------------------------------------------------------------ printers
+async function screenPrinters() {
+  const { printers } = await api('/printers');
+  const jobs = await api('/print-jobs');
+  const html = `<div class="strip"><span class="stat">طابعات <b>${printers.length}</b></span><div class="spacer"></div>
+    <span style="font-size:12px;font-weight:700">العربي بيتطبع بوضع الكود بيج أو الصور</span></div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>الطابعات</h3>
+      ${printers.map((p) => `<div style="padding:10px;border-bottom:1px solid #EDEFF4" data-printer="${p.id}" data-entity="printer:${p.id}">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <b style="font-size:13px">${esc(p.name)}</b>
+          <span class="stat" style="background:#EEF1F7;border:1px solid #D6DBE7;border-radius:5px;padding:1px 7px;font-size:11px">${p.kind === 'receipt' ? 'كاشير' : p.kind === 'kitchen' ? 'مطبخ' : 'تقارير'}</span>
+          ${p.is_default ? '<span class="stat" style="background:#E8F6EE;border:1px solid #B7E0C7;border-radius:5px;padding:1px 7px;font-size:11px">افتراضية</span>' : ''}
+        </div>
+        <div class="form-row"><label>الاتصال</label>
+          <select data-f="transport">${[['network', 'شبكة (IP)'], ['spooler', 'ويندوز / ماك'], ['file', 'ملف (تجربة)']].map(([v, l]) => `<option value="${v}" ${p.transport === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+        <div class="form-row"><label>العنوان</label><input data-f="host" value="${esc(p.host || '')}" placeholder="192.168.1.50"></div>
+        <div class="form-row"><label>البورت</label><input data-f="port" value="${p.port}" inputmode="numeric"></div>
+        <div class="form-row"><label>عرض الورق</label><select data-f="width_mm">
+          <option value="80" ${p.width_mm === 80 ? 'selected' : ''}>80 مم (48 حرف)</option>
+          <option value="58" ${p.width_mm === 58 ? 'selected' : ''}>58 مم (32 حرف)</option></select></div>
+        <div class="form-row"><label>وضع العربي</label><select data-f="arabic_mode">
+          <option value="codepage" ${p.arabic_mode === 'codepage' ? 'selected' : ''}>كود بيج ١٢٥٦ (أسرع)</option>
+          <option value="raster" ${p.arabic_mode === 'raster' ? 'selected' : ''}>صور (أي طابعة)</option></select></div>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button class="btn green" data-test="${p.id}">طباعة تجربة</button>
+          <button class="btn ghost" data-save="${p.id}">حفظ</button>
+        </div>
+        <div class="msg" style="margin-top:6px"></div>
+      </div>`).join('')}
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:12px"><h3>آخر أوامر الطباعة</h3>
+        ${jobs.jobs.length ? jobs.jobs.slice(0, 12).map((j) => `<div class="kv"><span>#${j.id} ${esc({ receipt: 'فاتورة', kitchen: 'مطبخ', test: 'تجربة', report: 'تقرير' }[j.kind] || j.kind)}</span><span style="color:${j.status === 'printed' ? '#2E9E5B' : j.status === 'failed' ? '#D8232B' : '#6B7280'};font-weight:700">${j.status === 'printed' ? 'تمت' : j.status === 'failed' ? 'فشلت' : 'منتظرة'}</span></div>`).join('') : '<div class="empty">مفيش طباعة لسه</div>'}
+      </div>
+      <div class="panel"><h3>ملاحظة</h3><div style="padding:10px"><div class="note">
+        وضع «كود بيج ١٢٥٦» بيبعت الحروف العربي للطابعة اللي فيها فيرم وير عربي، وهو الأسرع.
+        وضع «صور» بيرسم الفاتورة صورة ويبعتها، وبيطلع عربي مظبوط على أي طابعة حرارية حتى اللي مفيهاش عربي، بس أبطأ شوية.
+      </div></div></div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/printers');
+  document.querySelectorAll('[data-test]').forEach((b) => b.onclick = async () => {
+    const box = b.closest('[data-printer]');
+    const msg = box.querySelector('.msg');
+    msg.innerHTML = '<span style="color:#6B7280">جاري الإرسال…</span>';
+    b.disabled = true;
+    const r = await fetch('/api/printers/' + b.dataset.test + '/test', { method: 'POST', headers: { 'x-token': S.token } }).then((x) => x.json());
+    b.disabled = false;
+    msg.innerHTML = r.ok
+      ? `<div class="note">تمت الطباعة على ${esc(r.printer.name)} — ${r.bytes} بايت${r.file ? ` (${esc(r.file.split('/').pop())})` : ''}</div>`
+      : `<div class="note bad">فشلت: ${esc(r.error || 'خطأ غير معروف')}</div>`;
+  });
+  document.querySelectorAll('[data-save]').forEach((b) => b.onclick = async () => {
+    const box = b.closest('[data-printer]');
+    const body = {};
+    box.querySelectorAll('[data-f]').forEach((f) => { body[f.dataset.f] = f.tagName === 'SELECT' && !isNaN(Number(f.value)) ? Number(f.value) : f.value; });
+    body.port = Number(body.port);
+    await api('/printers/' + b.dataset.save, { method: 'PATCH', body });
+    box.querySelector('.msg').innerHTML = '<div class="note">تم الحفظ.</div>';
+  });
+}
+
+// ------------------------------------------------------------------ license
+async function screenLicense() {
+  const lic = await api('/license');
+  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
+  const html = `<div class="strip"><span class="stat">الحالة <b>${stateAr[lic.mode] || lic.mode}</b></span>
+    <span class="stat">أيام متبقية <b>${lic.daysLeft == null ? '—' : lic.daysLeft}</b></span><div class="spacer"></div>
+    <span style="font-size:12px;font-weight:700">Smart ResCafe ${esc(lic.version)}</span></div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>تفعيل الترخيص</h3>
+      <div style="padding:12px">
+        <p style="margin:0 0 6px;font-weight:700;font-size:12px">كود الجهاز</p>
+        <div class="device">${esc(lic.deviceCode)}</div>
+        <p style="color:#6B7280;font-size:12px;margin:8px 0 14px">ابعت الكود ده للمطوّر وهو يبعتلك ملف الترخيص، وبعدها الصق محتواه هنا أو اختار الملف.</p>
+        <textarea id="lic" rows="6" style="width:100%;padding:9px;border:1px solid #D9DCE6;border-radius:6px;font-family:ui-monospace,monospace;direction:ltr;font-size:11px" placeholder='{ "product": "smartrescafe", ... }'></textarea>
+        <div style="display:flex;gap:6px;margin-top:8px">
+          <button class="btn green" id="activate">تفعيل</button>
+          <input type="file" id="file" accept=".src,.lic,.json" class="hidden">
+          <button class="btn ghost" onclick="document.getElementById('file').click()">اختار ملف</button>
+        </div>
+        <div id="lic-msg" style="margin-top:10px"></div>
+      </div>
+    </div>
+    <div class="panel"><h3>حالة النسخة</h3>
+      <div class="kv"><span>الحالة</span><b>${stateAr[lic.mode] || lic.mode}</b></div>
+      <div class="kv"><span>العميل</span><b>${esc(lic.customer || '—')}</b></div>
+      <div class="kv"><span>الخطة</span><b>${esc(lic.plan || '—')}</b></div>
+      <div class="kv"><span>ينتهي</span><b>${lic.lifetime ? 'مدى الحياة' : esc(lic.expiresAt || '—')}</b></div>
+      <div class="kv"><span>أيام متبقية</span><b>${lic.daysLeft == null ? '—' : lic.daysLeft}</b></div>
+      <div class="kv"><span>الكتابة</span><b style="color:${lic.writeAllowed ? '#2E9E5B' : '#D8232B'}">${lic.writeAllowed ? 'مسموحة' : 'مقفولة'}</b></div>
+      <div style="padding:10px"><div class="note ${lic.writeAllowed ? '' : 'bad'}">
+        ${lic.mode === 'licensed' ? 'الترخيص شغال. البرنامج بيفتح عادي والكتابة مسموحة.' :
+          lic.mode === 'trial' ? 'التجربة شغالة. بعد ما تخلص، البرنامج بيفضل يفتح ويطبع التقارير وياخد نسخة احتياطية، بس مش هينفع يبيع.' :
+          'الكتابة مقفولة. البيانات موجودة والتقارير والنسخ الاحتياطي شغالين.'}
+      </div></div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/license');
+  $('#activate').onclick = async () => {
+    try {
+      const r = await api('/license/activate', { method: 'POST', body: { text: $('#lic').value } });
+      $('#lic-msg').innerHTML = `<div class="note">تم التفعيل. العميل: ${esc(r.license.customer || '—')}</div>`;
+      await boot();
+      setTimeout(() => screenLicense(), 800);
+    } catch (e) { $('#lic-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+  };
+  $('#file').onchange = (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => { $('#lic').value = rd.result; };
+    rd.readAsText(f);
+  };
+}
+
+// ------------------------------------------------------------------ kitchen
+const KSTAT = { sent: { label: 'جديد', next: 'preparing', cls: 'k-new' }, preparing: { label: 'بيتجهز', next: 'ready', cls: 'k-prep' }, ready: { label: 'جاهز', next: 'served', cls: 'k-ready' } };
+
+async function screenKitchen() {
+  const { tickets } = await api('/kitchen');
+  const cols = ['sent', 'preparing', 'ready'];
+  const card = (t) => `<div class="kticket ${KSTAT[t.status].cls}" data-entity="ticket:${t.id}" data-ticket="${t.id}">
+    <div class="kh"><b>${esc(t.name)}</b><span class="qty">×${t.qty}</span></div>
+    ${t.modifiers.length ? `<div class="kmods">${t.modifiers.map((m) => esc(m.name)).join(' + ')}</div>` : ''}
+    ${t.notes ? `<div class="kmods">${esc(t.notes)}</div>` : ''}
+    <div class="kf"><span>${t.table_name ? esc(t.table_name) : t.type === 'takeaway' ? 'تيك أواي' : 'دليفري'}</span>
+      <span>#${esc(t.number)}</span><span>${esc((t.sent_at || '').slice(11, 16))}</span></div>
+    <button class="btn green" data-advance="${t.id}" data-to="${KSTAT[t.status].next}" style="padding:4px 8px;font-size:11px;margin-top:6px">
+      ${t.status === 'sent' ? 'ابدأ التجهيز' : t.status === 'preparing' ? 'جاهز' : 'اتقدم'}</button>
+  </div>`;
+  const html = `<div class="strip"><span class="stat">جديد <b>${tickets.filter((t) => t.status === 'sent').length}</b></span>
+    <span class="stat">بيتجهز <b>${tickets.filter((t) => t.status === 'preparing').length}</b></span>
+    <span class="stat">جاهز <b>${tickets.filter((t) => t.status === 'ready').length}</b></span>
+    <div class="spacer"></div><span style="font-size:11.5px;font-weight:700">الشاشة بتتحدث لوحدها كل ١٠ ثواني</span>
+    <button class="btn amber" data-act="refresh">تحديث</button></div>
+  <div class="kitchen">
+    ${cols.map((c) => `<div class="kcol"><h4>${KSTAT[c].label} <span>${tickets.filter((t) => t.status === c).length}</span></h4>
+      <div class="klist">${tickets.filter((t) => t.status === c).map(card).join('') || '<div class="empty">مفيش</div>'}</div></div>`).join('')}
+  </div>`;
+  mountShell(html, '#/kitchen');
+  document.querySelector('[data-act="refresh"]').onclick = () => screenKitchen();
+  document.querySelectorAll('[data-advance]').forEach((b) => b.onclick = async (e) => {
+    e.stopPropagation();
+    await api('/kitchen/' + b.dataset.advance, { method: 'POST', body: { status: b.dataset.to } });
+    screenKitchen();
+  });
+  S.timer = setInterval(() => { if (location.hash.startsWith('#/kitchen')) screenKitchen(); }, 10000);
+}
+
+// ------------------------------------------------------------------ stock
+async function screenStock() {
+  const data = await api('/stock');
+  const html = `<div class="strip"><span class="stat">مواد <b>${data.stock.length}</b></span>
+    <span class="stat">قيمة المخزون <b>${money(data.total_value)}</b></span>
+    <span class="stat">قرب يخلص <b>${data.stock.filter((x) => x.low).length}</b></span>
+    <div class="spacer"></div><button class="btn lime" data-act="new-stock">مادة جديدة</button>
+    <span style="font-size:11.5px;font-weight:700">كليك يمين للتعديل أو حركة مخزون</span></div>
+  <div class="page"><div class="panel"><h3>المواد الخام</h3>
+    <div class="grid-hd olist-hd" style="grid-template-columns:1fr 100px 100px 110px 120px 90px"><span>المادة</span><span>الكمية</span><span>الوحدة</span><span>سعر الوحدة</span><span>القيمة</span><span>الحد الأدنى</span></div>
+    ${data.stock.map((x) => `<div class="olist-row" style="grid-template-columns:1fr 100px 100px 110px 120px 90px" data-entity="stock:${x.id}" data-stock="${x.id}">
+      <span style="font-weight:700">${esc(x.name)}${x.low ? ' <span style="color:#D8232B;font-size:10px">قرب يخلص</span>' : ''}</span>
+      <span class="num" style="color:${x.low ? '#D8232B' : '#1F2430'};font-weight:700">${x.qty}</span>
+      <span>${esc(x.unit)}</span><span class="num">${money(x.cost)}</span><span class="num">${money(x.value)}</span>
+      <span class="num">${x.min_qty}</span></div>`).join('')}
+  </div></div>`;
+  mountShell(html, '#/buy');
+  document.querySelector('[data-act="new-stock"]').onclick = () => stockModal(null);
+}
+
+function stockModal(x) {
+  formModal({
+    title: x ? 'تعديل ' + x.name : 'مادة جديدة',
+    fields: [
+      { key: 'name', label: 'الاسم' },
+      { key: 'unit', label: 'الوحدة' },
+      { key: 'qty', label: 'الكمية', type: 'number' },
+      { key: 'min_qty', label: 'الحد الأدنى', type: 'number' },
+      { key: 'cost', label: 'سعر الوحدة', type: 'number' },
+    ],
+    values: x || { unit: 'كجم', qty: 0, min_qty: 0, cost: 0 },
+    onSubmit: async (v) => {
+      if (x) await api('/stock/' + x.id, { method: 'PATCH', body: v });
+      else await api('/stock', { method: 'POST', body: v });
+      toast('اتحفظ'); screenStock();
+    },
+  });
+}
+
+function stockMove(x, sign) {
+  formModal({
+    title: (sign > 0 ? 'إضافة كمية — ' : 'خصم كمية — ') + x.name,
+    fields: [{ key: 'qty', label: 'الكمية (' + x.unit + ')', type: 'number' }],
+    values: { qty: 1 },
+    onSubmit: async (v) => {
+      await api('/stock/' + x.id + '/move', { method: 'POST', body: { qty: Math.abs(Number(v.qty)) * sign, kind: sign > 0 ? 'purchase' : 'waste' } });
+      toast('اتسجلت الحركة'); screenStock();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ recipe
+async function recipeModal(itemId) {
+  const r = await api('/recipes/' + itemId);
+  const root = $('#modal-root');
+  let rows = r.lines.map((l) => ({ stock_item_id: l.stock_item_id, qty: l.qty }));
+  const stockOptions = () => r.stock_items.map((s) => ({ value: s.id, label: `${s.name} (${s.unit}) — ${money(s.cost)}` }));
+  const draw = () => {
+    const cost = rows.reduce((a, l) => {
+      const s = r.stock_items.find((x) => x.id === Number(l.stock_item_id));
+      return a + (s ? Number(l.qty) * Number(s.cost) : 0);
+    }, 0);
+    const profit = r.item.price - cost;
+    root.innerHTML = `<div class="overlay"><div class="modal" style="width:620px">
+      <header><h2>وصفة ${esc(r.item.name)}</h2><button class="x" data-close>×</button></header>
+      <div class="body">
+        <div style="display:flex;gap:10px;margin-bottom:12px">
+          <div style="flex:1;background:#F4F5F8;border:1px solid #D9DCE6;border-radius:8px;padding:8px 10px"><div style="font-size:11px;color:#6B7280">سعر البيع</div><b style="font-size:16px">${money(r.item.price)}</b></div>
+          <div style="flex:1;background:#F4F5F8;border:1px solid #D9DCE6;border-radius:8px;padding:8px 10px"><div style="font-size:11px;color:#6B7280">التكلفة</div><b style="font-size:16px">${money(cost)}</b></div>
+          <div style="flex:1;background:#EAF7EF;border:1px solid #B7E0C7;border-radius:8px;padding:8px 10px"><div style="font-size:11px;color:#2E7D4F">الربح</div><b style="font-size:16px;color:#2E9E5B">${money(profit)}</b></div>
+          <div style="flex:1;background:#F4F5F8;border:1px solid #D9DCE6;border-radius:8px;padding:8px 10px"><div style="font-size:11px;color:#6B7280">الهامش</div><b style="font-size:16px">${r.item.price ? Math.round(profit / r.item.price * 1000) / 10 : 0}%</b></div>
+        </div>
+        <div class="grid-hd" style="grid-template-columns:1fr 120px 110px 34px"><span>المادة</span><span>الكمية</span><span>التكلفة</span><span></span></div>
+        <div id="rc-rows">${rows.map((l, idx) => {
+          const s = r.stock_items.find((x) => x.id === Number(l.stock_item_id));
+          return `<div class="olist-row" style="grid-template-columns:1fr 120px 110px 34px">
+            <select data-ri="${idx}" style="padding:5px;border:1px solid #D9DCE6;border-radius:5px">${stockOptions().map((o) => `<option value="${o.value}" ${String(o.value) === String(l.stock_item_id) ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select>
+            <input data-rq="${idx}" value="${l.qty}" style="padding:5px;border:1px solid #D9DCE6;border-radius:5px;text-align:center">
+            <span class="num">${s ? money(Number(l.qty) * Number(s.cost)) : '—'}</span>
+            <span data-rd="${idx}" style="cursor:pointer;color:#D8232B;font-weight:800;text-align:center">×</span></div>`;
+        }).join('') || '<div class="empty">مفيش مواد — ضيف المادة الأول</div>'}</div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn ghost" id="rc-add">${ICON.plus} ضيف مادة</button>
+          <span style="font-size:11.5px;color:#6B7280;align-self:center">${r.portions_left != null ? 'المخزون يكفي ' + r.portions_left + ' حصة' : ''}</span>
+        </div>
+      </div>
+      <div class="foot"><button class="btn green" id="rc-save">حفظ الوصفة</button><button class="btn ghost" data-close>إلغاء</button></div>
+    </div></div>`;
+    root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+    root.querySelectorAll('[data-ri]').forEach((el2) => el2.onchange = () => { rows[Number(el2.dataset.ri)].stock_item_id = Number(el2.value); draw(); });
+    root.querySelectorAll('[data-rq]').forEach((el2) => el2.onchange = () => { rows[Number(el2.dataset.rq)].qty = Number(el2.value); draw(); });
+    root.querySelectorAll('[data-rd]').forEach((el2) => el2.onclick = () => { rows.splice(Number(el2.dataset.rd), 1); draw(); });
+    $('#rc-add').onclick = () => { rows.push({ stock_item_id: r.stock_items[0] && r.stock_items[0].id, qty: 1 }); draw(); };
+    $('#rc-save').onclick = async () => {
+      try {
+        await api('/recipes/' + itemId, { method: 'PUT', body: { lines: rows } });
+        itemCache = {};
+        root.innerHTML = '';
+        toast('الوصفة اتحدثت والتكلفة اتحسبت');
+        go(location.hash);
+      } catch (e) { toast(e.message, true); }
+    };
+  };
+  draw();
+}
+
+
+// ------------------------------------------------------------------ modifiers editor
+async function modifiersModal(itemId, itemName) {
+  const root = $('#modal-root');
+  const draw = async () => {
+    const { groups } = await api('/items/' + itemId + '/modifiers');
+    root.innerHTML = `<div class="overlay"><div class="modal" style="width:600px">
+      <header><h2>إضافات ${esc(itemName)}</h2><button class="x" data-close>×</button></header>
+      <div class="body">
+        ${groups.map((g) => `<div class="panel" style="margin-bottom:10px">
+          <h3 style="display:flex;align-items:center;gap:8px">${esc(g.name)}
+            <span style="font-weight:600;font-size:11px;color:#6B7280">${g.required ? 'إجباري' : 'اختياري'} · أقصى ${g.max_select}</span>
+            <span style="margin-inline-start:auto;display:flex;gap:6px">
+              <button class="btn ghost" data-gedit="${g.id}" style="padding:2px 8px;font-size:11px">تعديل</button>
+              <button class="btn ghost" data-gdel="${g.id}" style="padding:2px 8px;font-size:11px;color:#D8232B">حذف</button>
+            </span></h3>
+          ${g.options.map((o) => `<div class="kv"><span>${esc(o.name)}</span>
+            <span style="display:flex;gap:8px;align-items:center"><b>${o.price ? '+' + money(o.price) : 'مجاناً'}</b>
+              <button class="btn ghost" data-oedit="${o.id}" style="padding:1px 7px;font-size:10.5px">تعديل</button>
+              <button class="btn ghost" data-odel="${o.id}" style="padding:1px 7px;font-size:10.5px;color:#D8232B">حذف</button></span></div>`).join('') || '<div class="empty">مفيش اختيارات</div>'}
+          <div style="padding:8px"><button class="btn ghost" data-oadd="${g.id}" style="padding:4px 9px;font-size:11.5px">${ICON.plus} اختيار جديد</button></div>
+        </div>`).join('') || '<div class="empty">مفيش إضافات للصنف ده</div>'}
+        <button class="btn lime" id="g-add" style="width:100%;justify-content:center">${ICON.plus} مجموعة إضافات جديدة</button>
+      </div>
+      <div class="foot"><button class="btn ghost" data-close>إغلاق</button></div>
+    </div></div>`;
+    root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+    $('#g-add').onclick = () => formModal({
+      title: 'مجموعة إضافات', fields: [{ key: 'name', label: 'اسم المجموعة' }, { key: 'required', label: 'إجباري', type: 'check', hint: 'العميل لازم يختار' }, { key: 'max_select', label: 'أقصى عدد اختيارات', type: 'number' }],
+      values: { name: '', required: 0, max_select: 1 },
+      onSubmit: async (v) => { await api('/modifier-groups', { method: 'POST', body: { ...v, item_id: itemId } }); itemCache = {}; modifiersModal(itemId, itemName); },
+    });
+    root.querySelectorAll('[data-gedit]').forEach((b) => b.onclick = () => {
+      const g = groups.find((x) => x.id === Number(b.dataset.gedit));
+      formModal({ title: 'تعديل ' + g.name, fields: [{ key: 'name', label: 'الاسم' }, { key: 'max_select', label: 'أقصى اختيارات', type: 'number' }], values: g,
+        onSubmit: async (v) => { await api('/modifier-groups/' + g.id, { method: 'PATCH', body: v }); modifiersModal(itemId, itemName); } });
+    });
+    root.querySelectorAll('[data-gdel]').forEach((b) => b.onclick = async () => {
+      if (!confirm('حذف المجموعة واختياراتها؟')) return;
+      await api('/modifier-groups/' + b.dataset.gdel, { method: 'DELETE' }); itemCache = {}; modifiersModal(itemId, itemName);
+    });
+    root.querySelectorAll('[data-oadd]').forEach((b) => b.onclick = () => formModal({
+      title: 'اختيار جديد', fields: [{ key: 'name', label: 'الاسم' }, { key: 'price', label: 'السعر الإضافي', type: 'number' }], values: { name: '', price: 0 },
+      onSubmit: async (v) => { await api('/modifiers', { method: 'POST', body: { ...v, group_id: Number(b.dataset.oadd) } }); itemCache = {}; modifiersModal(itemId, itemName); },
+    }));
+    root.querySelectorAll('[data-oedit]').forEach((b) => b.onclick = () => {
+      const o = groups.flatMap((g) => g.options).find((x) => x.id === Number(b.dataset.oedit));
+      formModal({ title: 'تعديل ' + o.name, fields: [{ key: 'name', label: 'الاسم' }, { key: 'price', label: 'السعر', type: 'number' }], values: o,
+        onSubmit: async (v) => { await api('/modifiers/' + o.id, { method: 'PATCH', body: v }); modifiersModal(itemId, itemName); } });
+    });
+    root.querySelectorAll('[data-odel]').forEach((b) => b.onclick = async () => {
+      await api('/modifiers/' + b.dataset.odel, { method: 'DELETE' }); itemCache = {}; modifiersModal(itemId, itemName);
+    });
+  };
+  await draw();
+}
+
+// ------------------------------------------------------------------ profit
+async function screenProfit() {
+  const p = await api('/profit?days=30');
+  const html = `<div class="strip"><span class="stat">آخر ٣٠ يوم</span>
+    <span class="stat">مبيعات <b>${money(p.totals.revenue)}</b></span>
+    <span class="stat">تكلفة <b>${money(p.totals.cost)}</b></span>
+    <span class="stat" style="background:#EAF7EF">ربح <b style="color:#2E9E5B">${money(p.totals.profit)}</b></span>
+    ${p.missing_recipe ? `<span class="stat" style="background:#FFF3D6">${p.missing_recipe} صنف من غير وصفة</span>` : ''}
+    <div class="spacer"></div><button class="btn amber" data-act="refresh">تحديث</button></div>
+  <div class="page"><div class="panel"><h3>الربح لكل صنف (قبل الخدمة والضريبة)</h3>
+    <div class="grid-hd olist-hd" style="grid-template-columns:1fr 80px 110px 110px 120px 90px"><span>الصنف</span><span>اتباع</span><span>مبيعات</span><span>تكلفة</span><span>ربح</span><span>هامش</span></div>
+    ${p.items.map((i) => `<div class="olist-row" style="grid-template-columns:1fr 80px 110px 110px 120px 90px" data-entity="item:${i.item_id}">
+      <span style="font-weight:700">${esc(i.name)}${i.has_recipe ? '' : ' <span style="color:#B8860B;font-size:10px">من غير وصفة</span>'}</span>
+      <span class="num">${i.qty}</span><span class="num">${money(i.revenue)}</span><span class="num">${money(i.cost)}</span>
+      <span class="num" style="color:${i.profit >= 0 ? '#2E9E5B' : '#D8232B'};font-weight:800">${money(i.profit)}</span>
+      <span class="num">${i.margin}%</span></div>`).join('') || '<div class="empty">مفيش مبيعات مدفوعة في الفترة دي</div>'}
+  </div></div>`;
+  mountShell(html, '#/profit');
+  document.querySelector('[data-act="refresh"]').onclick = () => screenProfit();
+}
+
+// ------------------------------------------------------------------ reports
+async function screenReports() {
+  const range = S.reportRange || 'today';
+  const today = new Date();
+  const pad = (x) => String(x).padStart(2, '0');
+  const day = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+  const from = range === 'today' ? day + ' 00:00:00' : range === '7' ? shiftDays(7) : shiftDays(30);
+  const q = `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(day + ' 23:59:59')}`;
+  const [sum, items, hours, closings] = await Promise.all([
+    api('/reports/summary' + q), api('/reports/items' + q), api('/reports/hours?date=' + day), api('/closings'),
+  ]);
+  const maxHour = Math.max(1, ...hours.hours.map((h) => h.total));
+  const payAr = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل' };
+  const typeAr = { dine_in: 'صالة', takeaway: 'تيك أواي', delivery: 'دليفري', pickup: 'استلام' };
+  const html = `<div class="strip">
+    <button class="btn ghost" data-range="today" style="${range === 'today' ? 'background:#1F2430;color:#fff' : ''}">اليوم</button>
+    <button class="btn ghost" data-range="7" style="${range === '7' ? 'background:#1F2430;color:#fff' : ''}">٧ أيام</button>
+    <button class="btn ghost" data-range="30" style="${range === '30' ? 'background:#1F2430;color:#fff' : ''}">٣٠ يوم</button>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="print">${ICON.printer} طباعة التقرير</button>
+    <button class="btn green" data-act="close-day">إغلاق اليوم</button>
+  </div>
+  <div class="page">
+    <div class="kpis">
+      ${[['المبيعات', money(sum.total), '#1F2430'], ['عدد الفواتير', sum.orders, '#1F2430'], ['متوسط الفاتورة', money(sum.avg_ticket), '#1F2430'],
+         ['الخدمة', money(sum.service), '#484283'], ['الضريبة', money(sum.tax), '#484283'], ['الخصم', money(sum.discount), '#D8232B']]
+        .map(([l, v, c]) => `<div class="kpi"><span>${l}</span><b style="color:${c}">${v}</b></div>`).join('')}
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div class="panel"><h3>المبيعات على مدار اليوم</h3>
+        <div class="bars">${hours.hours.map((h) => `<div class="bar"><span class="v">${h.total ? money(h.total) : ''}</span>
+          <div class="col"><i style="height:${Math.round(h.total / maxHour * 100)}%"></i></div><span class="h">${h.hour}</span></div>`).join('')}</div>
+      </div>
+      <div>
+        <div class="panel" style="margin-bottom:12px"><h3>حسب طريقة الدفع</h3>
+          ${sum.by_method.length ? sum.by_method.map((m) => `<div class="kv"><span>${payAr[m.method] || m.method}</span><b>${money(m.amount)}</b></div>`).join('') : '<div class="empty">مفيش مدفوعات</div>'}
+          ${sum.by_method.length ? `<div class="kv" style="background:#F4F5F8"><span><b>الإجمالي</b></span><b>${money(sum.by_method.reduce((a, b) => a + b.amount, 0))}</b></div>` : ''}
+        </div>
+        <div class="panel"><h3>حسب نوع الطلب</h3>
+          ${sum.by_type.length ? sum.by_type.map((t) => `<div class="kv"><span>${typeAr[t.type] || t.type} (${t.orders})</span><b>${money(t.total)}</b></div>`).join('') : '<div class="empty">مفيش طلبات</div>'}
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>الأصناف الأكثر بيعاً</h3>
+      <div class="grid-hd olist-hd" style="grid-template-columns:1fr 80px 110px 110px 110px"><span>الصنف</span><span>اتباع</span><span>مبيعات</span><span>تكلفة</span><span>ربح</span></div>
+      ${items.items.slice(0, 10).map((i) => `<div class="olist-row" style="grid-template-columns:1fr 80px 110px 110px 110px" data-entity="item:${i.item_id}">
+        <span style="font-weight:700">${esc(i.name)}</span><span class="num">${i.qty}</span><span class="num">${money(i.revenue)}</span>
+        <span class="num">${money(i.cost)}</span><span class="num" style="color:#2E9E5B;font-weight:800">${money(i.profit)}</span></div>`).join('') || '<div class="empty">مفيش مبيعات في الفترة دي</div>'}
+    </div>
+    ${closings.closings.length ? `<div class="panel" id="closings-panel" style="margin-top:12px"><h3>آخر الإغلاقات</h3>
+      ${closings.closings.slice(0, 4).map((c) => `<div class="kv"><span>${esc((c.at || '').slice(0, 16))} · ${c.kind === 'shift' ? 'وردية' : 'يوم'}</span>
+        <span>متوقع <b>${money(c.data ? c.data.expected_cash : 0)}</b> · موجود <b>${money(c.data ? c.data.counted_cash : 0)}</b>
+        · <b style="color:${c.data && Math.abs(c.data.difference) > 0.01 ? '#D8232B' : '#2E9E5B'}">${c.data && Math.abs(c.data.difference) > 0.01 ? (c.data.difference < 0 ? `ناقص ${money(Math.abs(c.data.difference))}` : `زيادة ${money(c.data.difference)}`) : 'مظبوط'}</b></span></div>`).join('')}
+    </div>` : ''}
+  </div>`;
+  mountShell(html, '#/reports');
+  document.querySelectorAll('[data-range]').forEach((b) => b.onclick = () => { S.reportRange = b.dataset.range; screenReports(); });
+  document.querySelector('[data-act="print"]').onclick = async () => {
+    const r = await fetch('/api/reports/print', { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': S.token },
+      body: JSON.stringify({ from, to: day + ' 23:59:59' }) }).then((x) => x.json());
+    toastPrint(r);
+  };
+  document.querySelector('[data-act="close-day"]').onclick = async () => {
+    const pv = await api('/closings/preview');
+    formModal({
+      title: pv.kind === 'shift' ? 'إغلاق الوردية' : 'إغلاق اليوم',
+      fields: [
+        { key: 'expected', type: 'info', label: 'المتوقع في الدرج',
+          value: `<b>${money(pv.expected_cash)}</b> <span style="color:#6B7280">(افتتاحي ${money(pv.opening_cash)} + كاش ${money(pv.cash_sales)})</span>` },
+        { key: 'countedCash', label: 'النقدية الموجودة في الدرج', type: 'number' },
+        { key: 'diff', type: 'info', label: 'الفرق', value: '<b id="cl-diff" style="color:#6B7280">—</b>' },
+      ],
+      values: { countedCash: 0 },
+      submitLabel: 'إغلاق وحفظ',
+      onSubmit: async (v) => {
+        const r = await api('/closings', { method: 'POST', body: v });
+        const d = r.closing.data;
+        const gap = Math.abs(d.difference) > 0.01 ? (d.difference < 0 ? `ناقص ${money(Math.abs(d.difference))}` : `زيادة ${money(d.difference)}`) : 'مظبوط';
+        toast(`اتقفل. متوقع ${money(d.expected_cash)} · موجود ${money(d.counted_cash)} · ${gap}`, Math.abs(d.difference) > 0.01);
+        await boot();
+        await screenReports();
+        const panel = document.querySelector('#closings-panel');
+        if (panel) { panel.classList.add('flash'); panel.scrollIntoView({ block: 'center' }); }
+      },
+    });
+    const ci = document.querySelector('#modal-root [data-f="countedCash"]');
+    const showDiff = () => {
+      const d = Math.round((Number(ci.value || 0) - pv.expected_cash) * 100) / 100;
+      const el = document.querySelector('#cl-diff');
+      if (el) { el.textContent = money(d); el.style.color = Math.abs(d) > 0.01 ? '#D8232B' : '#2E9E5B'; }
+    };
+    ci.oninput = showDiff; showDiff();
+  };
+}
+
+function shiftDays(n) {
+  const d = new Date(Date.now() - (n - 1) * 86400000);
+  const pad = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} 00:00:00`;
+}
+
+// ------------------------------------------------------------------ purchases
+async function screenPurchases() {
+  const [sup, pur, stock] = await Promise.all([api('/suppliers'), api('/purchases'), api('/stock')]);
+  let lines = [{ stock_item_id: stock.stock[0] && stock.stock[0].id, qty: 1, unit_cost: stock.stock[0] ? stock.stock[0].cost : 0 }];
+  const html = `<div class="strip"><span class="stat">موردين <b>${sup.suppliers.length}</b></span>
+    <span class="stat">فواتير شراء <b>${pur.purchases.length}</b></span>
+    <div class="spacer"></div><button class="btn lime" data-act="new-supplier">مورد جديد</button></div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>فاتورة شراء جديدة</h3>
+      <div style="padding:10px">
+        <div class="form-row"><label>المورد</label><select id="pu-sup">${sup.suppliers.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}</select></div>
+        <div class="form-row"><label>رقم الفاتورة</label><input id="pu-no" placeholder="اختياري"></div>
+        <div id="pu-lines" style="margin-top:8px"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn ghost" id="pu-add">${ICON.plus} ضيف مادة</button>
+          <div style="flex:1"></div>
+          <b style="align-self:center" id="pu-total">الإجمالي 0.00</b>
+          <button class="btn green" id="pu-save">حفظ الفاتورة</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel"><h3>آخر فواتير الشراء</h3>
+      ${pur.purchases.length ? pur.purchases.map((x) => `<div class="kv"><span>${esc((x.at || '').slice(0, 10))} · ${esc(x.supplier_name || '—')}</span><b>${money(x.total)}</b></div>`).join('') : '<div class="empty">مفيش فواتير</div>'}
+    </div>
+  </div></div>`;
+  mountShell(html, '#/purchases');
+  const totalOf = () => lines.reduce((a, l) => a + Number(l.qty) * Number(l.unit_cost), 0);
+  const drawLines = () => {
+    $('#pu-lines').innerHTML = `<div class="grid-hd" style="grid-template-columns:1fr 90px 100px 34px"><span>المادة</span><span>الكمية</span><span>سعر الوحدة</span><span></span></div>
+      ${lines.map((l, i) => `<div class="olist-row" style="grid-template-columns:1fr 90px 100px 34px">
+        <select data-li="${i}" style="padding:5px;border:1px solid #D9DCE6;border-radius:5px">${stock.stock.map((s) => `<option value="${s.id}" ${String(s.id) === String(l.stock_item_id) ? 'selected' : ''}>${esc(s.name)} (${esc(s.unit)})</option>`).join('')}</select>
+        <input data-lq="${i}" value="${l.qty}" style="padding:5px;border:1px solid #D9DCE6;border-radius:5px;text-align:center">
+        <input data-lc="${i}" value="${l.unit_cost}" style="padding:5px;border:1px solid #D9DCE6;border-radius:5px;text-align:center">
+        <span data-ld="${i}" style="cursor:pointer;color:#D8232B;font-weight:800;text-align:center">×</span></div>`).join('')}`;
+    $('#pu-total').textContent = 'الإجمالي ' + money(totalOf());
+    document.querySelectorAll('[data-li]').forEach((e2) => e2.onchange = () => { lines[Number(e2.dataset.li)].stock_item_id = Number(e2.value); drawLines(); });
+    document.querySelectorAll('[data-lq]').forEach((e2) => e2.onchange = () => { lines[Number(e2.dataset.lq)].qty = Number(e2.value); drawLines(); });
+    document.querySelectorAll('[data-lc]').forEach((e2) => e2.onchange = () => { lines[Number(e2.dataset.lc)].unit_cost = Number(e2.value); drawLines(); });
+    document.querySelectorAll('[data-ld]').forEach((e2) => e2.onclick = () => { lines.splice(Number(e2.dataset.ld), 1); drawLines(); });
+  };
+  drawLines();
+  $('#pu-add').onclick = () => { lines.push({ stock_item_id: stock.stock[0] && stock.stock[0].id, qty: 1, unit_cost: 0 }); drawLines(); };
+  $('#pu-save').onclick = async () => {
+    try {
+      await api('/purchases', { method: 'POST', body: { supplier_id: Number($('#pu-sup').value), invoice_no: $('#pu-no').value, lines } });
+      toast('الفاتورة اتسجلت والمخزون زاد');
+      screenPurchases();
+    } catch (e) { toast(e.message, true); }
+  };
+  document.querySelector('[data-act="new-supplier"]').onclick = () => formModal({
+    title: 'مورد جديد', fields: [{ key: 'name', label: 'الاسم' }, { key: 'phone', label: 'التليفون' }, { key: 'notes', label: 'ملاحظات' }], values: {},
+    onSubmit: async (v) => { await api('/suppliers', { method: 'POST', body: v }); toast('اتضاف'); screenPurchases(); },
+  });
+}
+
+// ------------------------------------------------------------------ customers & loyalty
+async function screenCustomers() {
+  const q = S.custQuery || '';
+  const data = await api('/customers' + (q ? '?q=' + encodeURIComponent(q) : ''));
+  const html = `<div class="strip">
+    <span class="stat">عملاء <b>${data.customers.length}</b></span>
+    <div class="spacer"></div>
+    <input id="cust-q" placeholder="دور بالاسم أو التليفون" value="${esc(q)}" style="width:230px;padding:6px 8px;border-radius:6px;border:1px solid #D9DCE6">
+    <button class="btn lime" data-act="new-customer">${ICON.plus} عميل جديد</button>
+  </div>
+  <div class="page"><div class="panel"><h3>العملاء والولاء</h3>
+    <div class="grid-hd" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px"><span>الاسم</span><span>التليفون</span><span>نقاط</span><span>رصيد آجل</span><span>فواتير</span><span>آخر زيارة</span><span></span></div>
+    ${data.customers.length ? data.customers.map((c) => `<div class="olist-row" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px" data-entity="customer:${c.id}">
+      <span style="font-weight:700">${esc(c.name || 'بدون اسم')}</span>
+      <span class="num">${esc(c.phone || '—')}</span>
+      <span class="num" style="color:#484283;font-weight:800">${c.points}</span>
+      <span class="num" style="color:${Number(c.balance) > 0 ? '#D8232B' : '#6B7280'};font-weight:700">${money(c.balance)}</span>
+      <span class="num">${c.orders || 0}</span>
+      <span class="num">${esc((c.last_visit || '').slice(0, 16) || '—')}</span>
+      <span></span></div>`).join('') : '<div class="empty">مفيش عملاء لسه</div>'}
+  </div></div>`;
+  mountShell(html, '#/customers');
+  const qi = document.querySelector('#cust-q');
+  qi.oninput = () => { S.custQuery = qi.value; clearTimeout(S.custTimer); S.custTimer = setTimeout(() => screenCustomers(), 350); };
+  document.querySelector('[data-act="new-customer"]').onclick = () => customerForm(null);
+  document.querySelectorAll('[data-entity^="customer:"]').forEach((r) => r.onclick = async () => {
+    const id = Number(r.dataset.entity.split(':')[1]);
+    customerForm((await api('/customers/' + id)).customer);
+  });
+}
+
+function customerForm(c) {
+  formModal({
+    title: c ? 'تعديل عميل' : 'عميل جديد',
+    fields: [{ key: 'name', label: 'الاسم' }, { key: 'phone', label: 'التليفون' },
+      { key: 'address', label: 'العنوان' }, { key: 'notes', label: 'ملاحظات' }],
+    values: c || {},
+    onSubmit: async (v) => {
+      if (c) await api('/customers/' + c.id, { method: 'PATCH', body: v });
+      else await api('/customers', { method: 'POST', body: v });
+      toast(c ? 'العميل اتعدل' : 'العميل اتضاف');
+      screenCustomers();
+    },
+  });
+}
+
+async function customerStatement(c) {
+  const d = await api('/customers/' + c.id);
+  const root = openModal('كشف حساب — ' + (d.customer.name || ''), `
+    <div style="display:flex;gap:8px;margin-bottom:10px">
+      <div class="kpi" style="flex:1"><span>نقاط</span><b style="color:#484283">${d.customer.points}</b></div>
+      <div class="kpi" style="flex:1"><span>رصيد آجل</span><b style="color:${Number(d.customer.balance) > 0 ? '#D8232B' : '#2E9E5B'}">${money(d.customer.balance)}</b></div>
+      <div class="kpi" style="flex:1"><span>فواتير</span><b>${d.orders.length}</b></div>
+    </div>
+    <h3 style="font-size:13px;margin:8px 0">الحركات</h3>
+    ${d.moves.length ? d.moves.map((mv) => `<div class="kv"><span>${esc((mv.at || '').slice(0, 16))} · ${esc(mv.reason || '')}</span>
+      <b style="color:${mv.amount < 0 ? '#D8232B' : '#2E9E5B'}">${mv.amount > 0 ? '+' : ''}${mv.kind === 'points' ? mv.amount + ' نقطة' : money(mv.amount)}</b></div>`).join('') : '<div class="empty">مفيش حركات</div>'}
+    <h3 style="font-size:13px;margin:12px 0 6px">آخر الفواتير</h3>
+    ${d.orders.length ? d.orders.map((o) => `<div class="kv"><span>#${esc(o.number)} · ${esc((o.closed_at || '').slice(0, 16))}</span><b>${money(o.total)}</b></div>`).join('') : '<div class="empty">مفيش فواتير</div>'}
+  `, 560);
+  return root;
+}
+
+function customerMoveForm(c, kind) {
+  formModal({
+    title: (kind === 'points' ? 'تعديل نقاط — ' : 'تسديد رصيد — ') + (c.name || ''),
+    fields: [{ key: 'amount', label: kind === 'points' ? 'عدد النقاط (سالب للخصم)' : 'المبلغ (سالب للخصم)', type: 'number' },
+      { key: 'reason', label: 'السبب' }],
+    values: { amount: 0 },
+    onSubmit: async (v) => {
+      await api('/customers/' + c.id + '/move', { method: 'POST', body: { kind, amount: Number(v.amount), reason: v.reason } });
+      toast('اتسجل');
+      screenCustomers();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ reservations
+async function screenReservations() {
+  const day = S.resDay || new Date().toISOString().slice(0, 10);
+  const [data, tdata] = await Promise.all([api('/reservations?date=' + day), api('/tables')]);
+  const st = { booked: 'محجوز', seated: 'جالس', done: 'خلص', cancelled: 'ملغي', no_show: 'مجاش' };
+  const html = `<div class="strip">
+    <span class="stat">حجوزات <b>${data.reservations.length}</b></span>
+    <div class="spacer"></div>
+    <input type="date" id="res-day" value="${day}" style="padding:6px 8px;border-radius:6px;border:1px solid #D9DCE6">
+    <button class="btn lime" data-act="new-res">${ICON.plus} حجز جديد</button>
+  </div>
+  <div class="page"><div class="panel"><h3>حجوزات ${esc(day)}</h3>
+    <div class="grid-hd" style="grid-template-columns:90px 1fr 130px 70px 110px 130px 30px"><span>الميعاد</span><span>الاسم</span><span>التليفون</span><span>أفراد</span><span>الطاولة</span><span>الحالة</span><span></span></div>
+    ${data.reservations.length ? data.reservations.map((r) => `<div class="olist-row" style="grid-template-columns:90px 1fr 130px 70px 110px 130px 30px" data-entity="reservation:${r.id}">
+      <span class="num">${esc((r.at || '').slice(11, 16))}</span>
+      <span style="font-weight:700">${esc(r.name)}${r.notes ? ` <span style="color:#6B7280;font-weight:400;font-size:11px">· ${esc(r.notes)}</span>` : ''}</span>
+      <span class="num">${esc(r.phone || '—')}</span>
+      <span class="num">${r.party}</span>
+      <span>${esc(r.table_name || '—')}</span>
+      <span style="font-weight:700;color:${r.status === 'booked' ? '#484283' : r.status === 'seated' ? '#2E9E5B' : '#6B7280'}">${st[r.status] || r.status}</span>
+      <span></span></div>`).join('') : '<div class="empty">مفيش حجوزات في اليوم ده</div>'}
+  </div></div>`;
+  mountShell(html, '#/reservations');
+  document.querySelector('#res-day').onchange = (e) => { S.resDay = e.target.value; screenReservations(); };
+  document.querySelector('[data-act="new-res"]').onclick = () => reservationForm(null, day, tdata.tables);
+  document.querySelectorAll('[data-entity^="reservation:"]').forEach((r) => r.onclick = async () => {
+    const id = Number(r.dataset.entity.split(':')[1]);
+    reservationForm(data.reservations.find((x) => x.id === id), day, tdata.tables);
+  });
+}
+
+function reservationForm(r, day, tables) {
+  const at = r ? r.at : day + ' 20:00:00';
+  formModal({
+    title: r ? 'تعديل حجز' : 'حجز جديد',
+    fields: [
+      { key: 'name', label: 'الاسم' },
+      { key: 'phone', label: 'التليفون' },
+      { key: 'date', label: 'التاريخ', type: 'text' },
+      { key: 'time', label: 'الميعاد (ساعة:دقيقة)', type: 'text' },
+      { key: 'party', label: 'عدد الأفراد', type: 'number' },
+      { key: 'table_id', label: 'الطاولة', type: 'select', options: [{ value: '', label: 'بدون' }, ...tables.map((t) => ({ value: t.id, label: t.name }))] },
+      { key: 'notes', label: 'ملاحظات' },
+    ],
+    values: r ? { ...r, date: (r.at || '').slice(0, 10), time: (r.at || '').slice(11, 16) } : { party: 2, date: day, time: '20:00', table_id: '' },
+    onSubmit: async (v) => {
+      const body = { name: v.name, phone: v.phone, party: Number(v.party || 2), tableId: v.table_id ? Number(v.table_id) : null,
+        at: `${v.date} ${v.time.length === 5 ? v.time : v.time + ':00'}:00`.replace(':00:00', ':00'), notes: v.notes };
+      if (r) await api('/reservations/' + r.id, { method: 'PATCH', body: { ...body, table_id: body.tableId, at: body.at } });
+      else await api('/reservations', { method: 'POST', body });
+      toast('الحجز اتسجل');
+      S.resDay = v.date; screenReservations();
+    },
+  });
+}
+
+async function reservationStatus(r, status) {
+  await api('/reservations/' + r.id + '/status', { method: 'POST', body: { status } });
+  toast('اتحدث');
+  screenReservations();
+}
+
+// ------------------------------------------------------------------ delivery: zones, drivers, board
+async function screenDelivery() {
+  const [d, orders] = await Promise.all([api('/delivery'), api('/orders-list')]);
+  const html = `<div class="strip">
+    <span class="stat">مناطق <b>${d.zones.length}</b></span>
+    <span class="stat">درايفرز <b>${d.drivers.length}</b></span>
+    <span class="stat">طلبات دليفري <b>${d.orders.length}</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="new-zone">${ICON.plus} منطقة</button>
+    <button class="btn lime" data-act="new-driver">${ICON.plus} درايفر</button>
+  </div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>طلبات الدليفري الحالية</h3>
+      ${d.orders.length ? d.orders.map((o) => `<div class="olist-row" style="grid-template-columns:1fr 120px 100px 130px" data-entity="order:${o.id}">
+        <span><b>#${esc(o.number)}</b> · ${esc(o.customer_name || 'بدون اسم')}<br><span style="font-size:11px;color:#6B7280">${esc(o.delivery_address || 'بدون عنوان')}</span></span>
+        <span>${esc(o.zone_name || '—')}<br><span style="font-size:11px;color:#6B7280">توصيل ${money(o.delivery_fee)}</span></span>
+        <span class="t">${money(o.total)}</span>
+        <span><select data-assign="${o.id}" style="padding:4px;border-radius:5px;border:1px solid #D9DCE6">
+          <option value="">بدون درايفر</option>
+          ${d.drivers.map((x) => `<option value="${x.id}" ${x.id === o.driver_id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
+        </select></span></div>`).join('') : '<div class="empty">مفيش طلبات دليفري مفتوحة</div>'}
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:12px"><h3>مناطق التوصيل</h3>
+        ${d.zones.length ? d.zones.map((z) => `<div class="kv" data-entity="zone:${z.id}"><span style="font-weight:700">${esc(z.name)}</span>
+          <span>${money(z.fee)} · أقل طلب ${money(z.min_order)} · ${z.minutes} دقيقة</span></div>`).join('') : '<div class="empty">ضيف منطقة عشان تحسب التوصيل</div>'}
+      </div>
+      <div class="panel"><h3>الدرايفرز</h3>
+        ${d.drivers.length ? d.drivers.map((x) => `<div class="kv" data-entity="driver:${x.id}"><span style="font-weight:700">${esc(x.name)}</span>
+          <span>${esc(x.phone || '—')}</span></div>`).join('') : '<div class="empty">مفيش درايفرز</div>'}
+      </div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/delivery');
+  document.querySelector('[data-act="new-zone"]').onclick = () => zoneForm(null);
+  document.querySelector('[data-act="new-driver"]').onclick = () => driverForm(null, d.zones);
+  document.querySelectorAll('[data-assign]').forEach((sel) => sel.onchange = async () => {
+    await api('/orders/' + sel.dataset.assign, { method: 'PATCH', body: { driverId: Number(sel.value) || null } });
+    toast('الدرايفر اتعين');
+    screenDelivery();
+  });
+  document.querySelectorAll('[data-entity^="zone:"]').forEach((r) => r.onclick = () => zoneForm(d.zones.find((z) => z.id === Number(r.dataset.entity.split(':')[1]))));
+  document.querySelectorAll('[data-entity^="driver:"]').forEach((r) => r.onclick = () => driverForm(d.drivers.find((x) => x.id === Number(r.dataset.entity.split(':')[1])), d.zones));
+}
+
+function zoneForm(z) {
+  formModal({
+    title: z ? 'تعديل منطقة' : 'منطقة توصيل جديدة',
+    fields: [{ key: 'name', label: 'المنطقة' }, { key: 'fee', label: 'سعر التوصيل', type: 'number' },
+      { key: 'min_order', label: 'أقل قيمة طلب', type: 'number' }, { key: 'minutes', label: 'الوقت المتوقع (دقيقة)', type: 'number' }],
+    values: z || { fee: 15, min_order: 0, minutes: 30 },
+    onSubmit: async (v) => {
+      if (z) await api('/zones/' + z.id, { method: 'PATCH', body: v });
+      else await api('/zones', { method: 'POST', body: v });
+      toast('اتحفظ');
+      screenDelivery();
+    },
+  });
+}
+
+function driverForm(dr, zones) {
+  formModal({
+    title: dr ? 'تعديل درايفر' : 'درايفر جديد',
+    fields: [{ key: 'name', label: 'الاسم' }, { key: 'phone', label: 'التليفون' },
+      { key: 'zone_id', label: 'المنطقة', type: 'select', options: [{ value: '', label: 'كل المناطق' }, ...(zones || []).map((z) => ({ value: z.id, label: z.name }))] },
+      { key: 'notes', label: 'ملاحظات' }],
+    values: dr || { zone_id: '' },
+    onSubmit: async (v) => {
+      const body = { ...v, zone_id: v.zone_id ? Number(v.zone_id) : null };
+      if (dr) await api('/drivers/' + dr.id, { method: 'PATCH', body });
+      else await api('/drivers', { method: 'POST', body });
+      toast('اتحفظ');
+      screenDelivery();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ roles & permissions
+async function screenRoles() {
+  const [data, users] = await Promise.all([api('/roles'), api('/users')]);
+  const html = `<div class="strip">
+    <span class="stat">أدوار <b>${data.roles.length}</b></span>
+    <div class="spacer"></div>
+    <button class="btn lime" data-act="new-role">${ICON.plus} دور جديد</button>
+  </div>
+  <div class="page"><div class="grid2">
+    <div>${data.roles.map((r) => `<div class="panel" style="margin-bottom:12px"><h3>${esc(r.name)} ${r.builtin ? '<span style="font-size:10px;color:#6B7280">أساسي</span>' : ''}
+        <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">${r.users} موظف</span></h3>
+      <div style="padding:10px">
+        <div style="display:flex;flex-wrap:wrap;gap:2px">
+          ${Object.entries(data.perms).map(([k, l]) => `<label style="display:inline-flex;gap:6px;align-items:center;background:#F4F5F8;border:1px solid #D9DCE6;border-radius:14px;padding:4px 10px;font-size:12px;margin:3px">
+            <input type="checkbox" data-perm="${r.id}" value="${k}" ${r.perms.includes(k) ? 'checked' : ''} style="width:auto"> ${esc(l)}</label>`).join('')}
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn green" data-saverole="${r.id}">حفظ الصلاحيات</button>
+          ${r.builtin ? '' : `<button class="btn ghost" data-delrole="${r.id}">حذف الدور</button>`}
+        </div>
+      </div></div>`).join('')}</div>
+    <div class="panel"><h3>الموظفين والأدوار</h3>
+      ${users.users.map((u) => `<div class="kv"><span style="font-weight:700">${esc(u.name)}</span>
+        <select data-userrole="${u.id}" style="padding:4px;border-radius:5px;border:1px solid #D9DCE6">
+          ${data.roles.map((r) => `<option value="${r.id}" ${String(r.id) === String(u.role_id) || (!u.role_id && r.name === u.role) ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+        </select></div>`).join('')}
+    </div>
+  </div></div>`;
+  mountShell(html, '#/roles');
+  document.querySelector('[data-act="new-role"]').onclick = () => formModal({
+    title: 'دور جديد', fields: [{ key: 'name', label: 'اسم الدور' }], values: {},
+    onSubmit: async (v) => { await api('/roles', { method: 'POST', body: { name: v.name, perms: ['pos'] } }); toast('اتضاف'); screenRoles(); },
+  });
+  document.querySelectorAll('[data-saverole]').forEach((b) => b.onclick = async () => {
+    const id = b.dataset.saverole;
+    const perms = [...document.querySelectorAll(`[data-perm="${id}"]`)].filter((c) => c.checked).map((c) => c.value);
+    await api('/roles/' + id, { method: 'PATCH', body: { perms } });
+    toast('الصلاحيات اتحفظت');
+    screenRoles();
+  });
+  document.querySelectorAll('[data-delrole]').forEach((b) => b.onclick = async () => {
+    try { await api('/roles/' + b.dataset.delrole, { method: 'DELETE' }); toast('اتمسح'); screenRoles(); }
+    catch (e) { toast(e.message, true); }
+  });
+  document.querySelectorAll('[data-userrole]').forEach((sel) => sel.onchange = async () => {
+    await api('/users/' + sel.dataset.userrole, { method: 'PATCH', body: { role_id: Number(sel.value) } });
+    toast('دور الموظف اتغير');
+  });
+}
+
+// ------------------------------------------------------------------ settings + backup
+async function screenSettings() {
+  const [st, bk] = await Promise.all([api('/settings'), api('/backup')]);
+  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(st.settings[k] == null ? '' : st.settings[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+  const html = `<div class="strip"><span class="stat">إعدادات المحل</span><div class="spacer"></div>
+    <button class="btn green" data-act="save">حفظ الإعدادات</button>
+    <button class="btn ghost" data-act="backup">${ICON.buy} نسخة احتياطية</button></div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:10px">
+      ${f('restaurant_name', 'اسم المحل')}${f('restaurant_phone', 'التليفون')}${f('restaurant_address', 'العنوان')}${f('currency', 'العملة')}
+      ${f('tax_rate', 'الضريبة %', 'number')}${f('service_rate', 'الخدمة %', 'number')}
+    </div></div>
+    <div>
+      <div class="panel" style="margin-bottom:12px"><h3>الولاء والتوصيل</h3><div style="padding:10px">
+        ${f('loyalty_earn_per', 'كل كام جنيه = نقطة', 'number')}${f('loyalty_point_value', 'قيمة النقطة بالجنيه', 'number')}
+        ${f('receipt_footer', 'تذييل الفاتورة')}
+      </div></div>
+      <div class="panel"><h3>النسخ الاحتياطي</h3>
+        ${bk.backups.length ? bk.backups.map((b) => `<div class="kv"><span>${esc(b.file)}</span><b>${(b.bytes / 1024).toFixed(0)} ك.ب</b></div>`).join('') : '<div class="empty">مفيش نسخ لسه</div>'}
+      </div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/settings');
+  document.querySelector('[data-act="save"]').onclick = async () => {
+    const body = {};
+    document.querySelectorAll('[data-s]').forEach((i) => { const v = i.value; body[i.dataset.s] = /rate|per|value/.test(i.dataset.s) ? Number(v) : v; });
+    await api('/settings', { method: 'PATCH', body });
+    await boot();
+    toast('الإعدادات اتحفظت');
+  };
+  document.querySelector('[data-act="backup"]').onclick = async () => {
+    const r = await api('/backup', { method: 'POST' });
+    toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} ك.ب)`);
+    screenSettings();
+  };
+}
+
+// ------------------------------------------------------------------ soon pages
+function screenSoon(title, phase, what) {
+  mountShell(`<div class="strip"><span class="stat">المرحلة ${phase}</span><div class="spacer"></div></div>
+  <div class="page"><div class="panel"><h3>${esc(title)}</h3><div style="padding:16px">
+    <div class="note">الشاشة دي في المرحلة ${phase} من الخطة. اللي بيتبني دلوقتي هو الأساس: قاعدة البيانات، الترخيص، الطباعة، وشكل البرنامج.
+    <br><br>${esc(what)}</div></div></div></div>`, null);
+}
+
+
+// ------------------------------------------------------------------ editing everything
+async function editItem(item, only, presetCategory) {
+  const [menu, pr] = await Promise.all([api('/menu'), api('/printers')]);
+  const cats = menu.categories;
+  const fields = only ? [{ key: 'price', label: 'السعر', type: 'number' }] : [
+    { key: 'name', label: 'الاسم' },
+    { key: 'name_en', label: 'الاسم بالإنجليزي' },
+    { key: 'category_id', label: 'التصنيف', type: 'select', options: cats.map((c) => ({ value: c.id, label: c.name })) },
+    { key: 'price', label: 'سعر البيع', type: 'number' },
+    { key: 'cost', label: 'التكلفة', type: 'number' },
+    { key: 'barcode', label: 'الباركود' },
+    { key: 'unit', label: 'الوحدة' },
+    { key: 'kitchen_printer_id', label: 'طابعة المطبخ', type: 'select', options: [{ value: '', label: '—' }, ...pr.printers.map((x) => ({ value: x.id, label: x.name }))] },
+    { key: 'active', label: 'ظاهر في المنيو', type: 'check', hint: 'مفعّل' },
+    { key: 'image', label: 'صورة الصنف', type: 'photo' },
+  ];
+  formModal({
+    title: item ? 'تعديل ' + item.name : 'صنف جديد',
+    fields,
+    values: item || { category_id: presetCategory, unit: 'حبة', active: 1, price: 0, cost: 0 },
+    onSubmit: async (v, photos) => {
+      if (v.kitchen_printer_id === '') v.kitchen_printer_id = null;
+      delete v.image;
+      let savedId = item && item.id;
+      if (item) await api('/items/' + item.id, { method: 'PATCH', body: v });
+      else { const r = await api('/items', { method: 'POST', body: v }); savedId = r.item.id; }
+      if (photos.image) await api('/items/' + savedId + '/photo', { method: 'POST', body: { dataUrl: photos.image } });
+      itemCache = {};
+      toast('اتحفظ');
+      go(location.hash);
+    },
+  });
+}
+
+async function editTable(table, areasIn) {
+  const areas = areasIn || (await api('/tables')).areas;
+  formModal({
+    title: table ? 'تعديل ' + table.name : 'طاولة جديدة',
+    fields: [
+      { key: 'name', label: 'اسم الطاولة' },
+      { key: 'area_id', label: 'المنطقة', type: 'select', options: areas.map((a) => ({ value: a.id, label: a.name })) },
+      { key: 'seats', label: 'عدد الأفراد', type: 'number' },
+      { key: 'shape', label: 'الشكل', type: 'select', options: [{ value: 'square', label: 'مربع' }, { value: 'round', label: 'دائري' }] },
+      { key: 'status', label: 'الحالة', type: 'select', options: [{ value: 'free', label: 'فاضي' }, { value: 'reserved', label: 'محجوز' }, { value: 'cleaning', label: 'تنظيف' }] },
+    ],
+    values: table || { seats: 4, shape: 'square', status: 'free', area_id: areas[0] && areas[0].id },
+    onSubmit: async (v) => {
+      if (table) await api('/tables/' + table.id, { method: 'PATCH', body: v });
+      else await api('/tables', { method: 'POST', body: v });
+      toast('اتحفظ'); go('#/tables');
+    },
+  });
+}
+
+async function editCategory(cat) {
+  formModal({
+    title: cat ? 'تعديل ' + cat.name : 'تصنيف جديد',
+    fields: [{ key: 'name', label: 'اسم التصنيف' }, { key: 'color', label: 'اللون (كود)', value: '#3B8FD9' }, { key: 'sort', label: 'الترتيب', type: 'number' }],
+    values: cat || { color: '#3B8FD9', sort: 0 },
+    onSubmit: async (v) => {
+      if (cat) await api('/categories/' + cat.id, { method: 'PATCH', body: v });
+      else await api('/categories', { method: 'POST', body: v });
+      itemCache = {}; toast('اتحفظ'); go(location.hash);
+    },
+  });
+}
+
+function editPrinter(p) {
+  formModal({
+    title: 'تعديل ' + p.name,
+    fields: [
+      { key: 'name', label: 'اسم الطابعة' },
+      { key: 'transport', label: 'الاتصال', type: 'select', options: [{ value: 'network', label: 'شبكة (IP)' }, { value: 'spooler', label: 'ويندوز / ماك' }, { value: 'file', label: 'ملف (تجربة)' }] },
+      { key: 'host', label: 'العنوان' },
+      { key: 'port', label: 'البورت', type: 'number' },
+      { key: 'width_mm', label: 'عرض الورق', type: 'select', options: [{ value: 80, label: '80 مم' }, { value: 58, label: '58 مم' }] },
+      { key: 'arabic_mode', label: 'وضع العربي', type: 'select', options: [{ value: 'codepage', label: 'كود بيج ١٢٥٦ (أسرع)' }, { value: 'raster', label: 'صور (أي طابعة)' }] },
+    ],
+    values: p,
+    onSubmit: async (v) => { await api('/printers/' + p.id, { method: 'PATCH', body: v }); toast('اتحفظ'); go('#/printers'); },
+  });
+}
+
+async function moveOrderTo(orderId) {
+  const data = await api('/tables');
+  const free = data.tables.filter((t) => !t.order);
+  if (!free.length) return toast('مفيش طاولة فاضية', true);
+  const target = await pickFrom('انقل الطلب لطاولة', free, (t) => `${t.name} · ${t.seats} أفراد`);
+  if (!target) return;
+  const r = await api('/orders/' + orderId + '/move', { method: 'POST', body: { tableId: target.id } });
+  S.order = r.order; toast('اتنقل لـ ' + target.name); go('#/pos');
+}
+
+async function mergeOrder(orderId) {
+  const data = await api('/orders-list');
+  const others = data.orders.filter((o) => o.id !== orderId);
+  if (!others.length) return toast('مفيش طلب تاني تدمجه فيه', true);
+  const target = await pickFrom('ادمج في', others, (o) => `#${o.number} · ${o.table_name || 'تيك أواي'} · ${money(o.total)}`);
+  if (!target) return;
+  const r = await api('/orders/' + orderId + '/merge', { method: 'POST', body: { intoOrderId: target.id } });
+  S.order = r.order; toast('اتدمج في #' + target.number); go('#/pos');
+}
+
+async function splitSelected() {
+  if (!S.order) return;
+  const ids = [...(S.sel || [])];
+  if (!ids.length) return toast('اختار الأسطر الأول (كليك على السطر)', true);
+  try {
+    const r = await api('/orders/' + S.order.id + '/split', { method: 'POST', body: { lineIds: ids } });
+    S.order = r.order; S.sel = new Set();
+    toast('اتقسمت — فاتورة #' + r.split.number + ' في ' + money(r.split.total));
+    screenPos();
+  } catch (e) { toast(e.message, true); }
+}
+
+function discountModal(orderId) {
+  formModal({
+    title: 'خصم على الفاتورة',
+    fields: [{ key: 'pct', label: 'نسبة الخصم %', type: 'number' }, { key: 'amount', label: 'أو مبلغ ثابت', type: 'number' }],
+    values: { pct: 0, amount: 0 },
+    submitLabel: 'تطبيق',
+    onSubmit: async (v) => {
+      const body = v.pct ? { pct: v.pct } : { amount: v.amount };
+      const r = await api('/orders/' + orderId + '/discount', { method: 'POST', body });
+      S.order = r.order; toast('اتطبق الخصم'); screenPos();
+    },
+  });
+}
+
+function modifierModal(item, onDone) {
+  const groups = item.modifiers || [];
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="overlay"><div class="modal" style="width:460px">
+    <header><h2>${esc(item.name)}</h2><button class="x" data-close>×</button></header>
+    <div class="body">
+      ${groups.map((g) => `<div style="margin-bottom:12px"><div style="font-weight:800;margin-bottom:6px">${esc(g.name)}${g.required ? ' <span style="color:#D8232B">*</span>' : ''}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">${g.options.map((o) => `<label style="display:flex;gap:6px;align-items:center;border:1px solid #D9DCE6;border-radius:6px;padding:6px 9px;font-weight:700">
+          <input type="checkbox" value="${o.id}" data-g="${g.id}" style="width:auto"> ${esc(o.name)}${o.price ? ` +${money(o.price)}` : ''}</label>`).join('')}</div></div>`).join('')}
+      <div class="form-row"><label>ملاحظة</label><input id="mod-note"></div>
+    </div>
+    <div class="foot"><button class="btn green" id="mod-add">إضافة للطلب</button><button class="btn ghost" data-close>إلغاء</button></div>
+  </div></div>`;
+  root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+  $('#mod-add').onclick = () => {
+    const chosen = [];
+    root.querySelectorAll('input[data-g]:checked').forEach((c) => {
+      const g = groups.find((x) => String(x.id) === c.dataset.g);
+      const o = g.options.find((x) => String(x.id) === c.value);
+      chosen.push({ name: o.name, price: o.price });
+    });
+    const note = $('#mod-note').value;
+    root.innerHTML = '';
+    onDone(chosen, note);
+  };
+}
+
+async function screenStaff() {
+  const { staff } = await api('/staff');
+  const boot = await api('/boot');
+  const roles = { owner: 'صاحب المحل', manager: 'مدير', cashier: 'كاشير', waiter: 'ويتر', kitchen: 'مطبخ' };
+  const html = `<div class="strip"><span class="stat">موظفين <b>${staff.length}</b></span>
+    <span class="stat">وردية <b>${boot.shift ? 'مفتوحة من ' + esc(boot.shift.opened_at.slice(11, 16)) : 'مقفولة'}</b></span>
+    <div class="spacer"></div>
+    <button class="btn lime" data-act="new-staff">موظف جديد</button>
+    ${boot.shift ? '<button class="btn red" data-act="close-shift">قفل الوردية</button>' : '<button class="btn amber" data-act="open-shift">فتح وردية</button>'}</div>
+  <div class="page"><div class="panel"><h3>الموظفين</h3>
+    <div class="grid-hd olist-hd" style="grid-template-columns:1fr 150px 110px 90px"><span>الاسم</span><span>الدور</span><span>الحالة</span><span></span></div>
+    ${staff.map((u) => `<div class="olist-row" style="grid-template-columns:1fr 150px 110px 90px" data-entity="staff:${u.id}" data-staff="${u.id}">
+      <span style="font-weight:700">${esc(u.name)}</span><span>${roles[u.role] || u.role}</span>
+      <span style="color:${u.active ? '#2E9E5B' : '#D8232B'};font-weight:700">${u.active ? 'شغال' : 'موقوف'}</span>
+      <button class="btn ghost" data-edit-staff="${u.id}" style="padding:3px 8px;font-size:11px">تعديل</button></div>`).join('')}
+  </div></div>`;
+  mountShell(html, '#/staff');
+  const openStaff = (u) => formModal({
+    title: u ? 'تعديل ' + u.name : 'موظف جديد',
+    fields: [
+      { key: 'name', label: 'الاسم' },
+      { key: 'role', label: 'الدور', type: 'select', options: Object.entries(roles).map(([value, label]) => ({ value, label })) },
+      { key: 'pin', label: u ? 'رقم سري جديد (سيبه فاضي لو مش هتغيره)' : 'الرقم السري' },
+      { key: 'active', label: 'شغال', type: 'check', hint: 'مفعّل' },
+    ],
+    values: u || { role: 'cashier', active: 1 },
+    onSubmit: async (v) => {
+      if (u) await api('/staff/' + u.id, { method: 'PATCH', body: v });
+      else await api('/staff', { method: 'POST', body: v });
+      toast('اتحفظ'); screenStaff();
+    },
+  });
+  document.querySelector('[data-act="new-staff"]').onclick = () => openStaff(null);
+  document.querySelectorAll('[data-edit-staff]').forEach((b) => b.onclick = (e) => {
+    e.stopPropagation(); openStaff(staff.find((x) => x.id === Number(b.dataset.editStaff)));
+  });
+  const openBtn = document.querySelector('[data-act="open-shift"]');
+  if (openBtn) openBtn.onclick = () => formModal({
+    title: 'فتح وردية', fields: [{ key: 'openingCash', label: 'النقدية الافتتاحية', type: 'number' }], values: { openingCash: 0 },
+    onSubmit: async (v) => { await api('/shifts/open', { method: 'POST', body: v }); await boot(); toast('الوردية اتفتحت'); screenStaff(); },
+  });
+  const closeBtn = document.querySelector('[data-act="close-shift"]');
+  if (closeBtn) closeBtn.onclick = () => formModal({
+    title: 'قفل الوردية', fields: [{ key: 'closingCash', label: 'النقدية في الدرج', type: 'number' }], values: { closingCash: 0 },
+    onSubmit: async (v) => {
+      const r = await api('/shifts/close', { method: 'POST', body: v });
+      await boot();
+      toast(`الوردية اتقفلت. المتوقع ${money(r.expected)}`);
+      screenStaff();
+    },
+  });
+}
+
+// ------------------------------------------------------------------ toast
+function toast(msg, bad) {
+  // toasts live outside the screen shell and the modal root, so navigating or
+  // re-rendering a screen never wipes a confirmation the cashier still needs to read
+  const root = document.querySelector('#toast-root') || document.body;
+  const t = el(`<div style="position:fixed;bottom:40px;left:50%;transform:translateX(-50%);z-index:90;background:${bad ? '#D8232B' : '#1F2430'};color:#fff;padding:10px 16px;border-radius:8px;font-weight:700;font-size:12.5px;box-shadow:0 10px 30px rgba(0,0,0,.4)">${esc(msg)}</div>`);
+  root.appendChild(t);
+  setTimeout(() => t.remove(), 4200);
+}
+function toastPrint(r, prefix) {
+  if (!r) return toast(prefix || 'تم');
+  if (r.ok) return toast(`${prefix ? prefix + ' — ' : ''}طبعت على ${r.printer.name} (${r.bytes} بايت)`);
+  toast(`${prefix ? prefix + ' — ' : ''}الطباعة فشلت: ${r.error}`, true);
+}
+
+// ------------------------------------------------------------------ router
+async function go(hash) {
+  S.route = hash;
+  // moving to another screen always closes whatever dialog or menu was open
+  const mr = $('#modal-root'); if (mr) mr.innerHTML = '';
+  const cr = $('#menu-root'); if (cr) cr.innerHTML = '';
+  try {
+    if (hash.startsWith('#/tables')) return await screenTables();
+    if (hash.startsWith('#/orders')) return await screenOrders();
+    if (hash.startsWith('#/pos')) return await screenPos();
+    { const m = hash.match(/^#\/order\/(\d+)/); if (m) { S.order = (await api('/orders/' + m[1])).order; return await screenPos(); } }
+    if (hash.startsWith('#/menu')) return await screenMenu();
+    if (hash.startsWith('#/printers')) return await screenPrinters();
+    if (hash.startsWith('#/license')) return await screenLicense();
+    if (hash.startsWith('#/kitchen')) return await screenKitchen();
+    if (hash.startsWith('#/buy')) return await screenStock();
+    if (hash.startsWith('#/profit')) return await screenProfit();
+    if (hash.startsWith('#/reports')) return await screenReports();
+    if (hash.startsWith('#/purchases')) return await screenPurchases();
+    if (hash.startsWith('#/staff')) return await screenStaff();
+    if (hash.startsWith('#/customers')) return await screenCustomers();
+    if (hash.startsWith('#/reservations')) return await screenReservations();
+    if (hash.startsWith('#/delivery')) return await screenDelivery();
+    if (hash.startsWith('#/roles')) return await screenRoles();
+    if (hash.startsWith('#/settings')) return await screenSettings();
+    return await screenTables();
+  } catch (e) {
+    if (e.status === 401) { S.token = null; sessionStorage.removeItem('srcf_token'); return screenLogin(); }
+    if (e.status === 403) {
+      mountShell(`<div class="page"><div class="panel"><h3>مالكش صلاحية</h3><div style="padding:18px">
+        <div class="note bad">${esc(e.message)}</div>
+        <p style="margin:12px 0;color:#3A4051">الشاشة دي مش متاحة لدورك. صاحب المحل يفتحهالك من شاشة الصلاحيات.</p>
+        <button class="btn green" data-act="home">رجوع للطاولات</button></div></div></div>`, null);
+      const back = document.querySelector('[data-act="home"]');
+      if (back) back.onclick = () => go('#/tables');
+      toast(e.message, true);
+      return;
+    }
+    toast(e.message, true);
+  }
+}
+
+window.addEventListener('hashchange', () => go(location.hash || '#/tables'));
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'F1') { e.preventDefault(); go('#/tables'); }
+  if (e.key === 'F2') { e.preventDefault(); go('#/pos'); }
+  if (e.key === 'F3' && S.order) { e.preventDefault(); payModal(); }
+  if (e.key === 'F4' && S.order) { e.preventDefault(); api('/orders/' + S.order.id + '/print', { method: 'POST' }).then(toastPrint); }
+});
+
+(async function init() {
+  const urlToken = new URLSearchParams(location.search).get('t');
+  if (urlToken) { S.token = urlToken; sessionStorage.setItem('srcf_token', urlToken); }
+  else S.token = sessionStorage.getItem('srcf_token');
+  if (S.token) {
+    try { await boot(); return go(location.hash || '#/tables'); } catch { S.token = null; sessionStorage.removeItem('srcf_token'); }
+  }
+  screenLogin();
+})();

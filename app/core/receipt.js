@@ -1,0 +1,150 @@
+'use strict';
+const { getSetting } = require('./db');
+
+function money(n) {
+  const v = Math.round((Number(n) || 0) * 100) / 100;
+  return v.toFixed(2);
+}
+
+const TYPE_AR = { dine_in: 'صالة', takeaway: 'تيك أواي', delivery: 'دليفري', pickup: 'استلام' };
+const PAY_AR = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل', points: 'نقاط' };
+
+function buildReceiptModel(db, orderId, opts = {}) {
+  const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+  if (!order) throw new Error('الطلب مش موجود');
+  const items = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void' ORDER BY id").all(orderId);
+  const payments = db.prepare('SELECT * FROM payments WHERE order_id=? ORDER BY id').all(orderId);
+  const table = order.table_id ? db.prepare('SELECT name FROM tables WHERE id=?').get(order.table_id) : null;
+  const cashier = order.cashier_id ? db.prepare('SELECT name FROM users WHERE id=?').get(order.cashier_id) : null;
+  const waiter = order.waiter_id ? db.prepare('SELECT name FROM users WHERE id=?').get(order.waiter_id) : null;
+  const driver = order.driver_id ? db.prepare('SELECT name,phone FROM drivers WHERE id=?').get(order.driver_id) : null;
+
+  const totals = [];
+  totals.push({ label: 'إجمالي الأصناف', value: money(order.subtotal) });
+  if (order.discount) totals.push({ label: 'الخصم', value: '-' + money(order.discount) });
+  if (order.service_total) totals.push({ label: `خدمة ${order.service_rate}%`, value: money(order.service_total) });
+  if (order.tax_total) totals.push({ label: `ضريبة ${order.tax_rate}%`, value: money(order.tax_total) });
+  if (order.delivery_fee) totals.push({ label: 'توصيل', value: money(order.delivery_fee) });
+  totals.push({ label: 'الإجمالي', value: money(order.total), bold: true, big: true });
+  for (const p of payments) totals.push({ label: PAY_AR[p.method] || p.method, value: money(p.amount) });
+  if (order.change_due) totals.push({ label: 'الباقي', value: money(order.change_due) });
+
+  return {
+    kind: opts.kind || 'receipt',
+    shop: {
+      name: getSetting(db, 'restaurant_name', 'Smart ResCafe'),
+      address: getSetting(db, 'restaurant_address', ''),
+      phone: getSetting(db, 'restaurant_phone', ''),
+      taxNumber: getSetting(db, 'receipt_show_tax_number', false) ? getSetting(db, 'tax_number', '') : '',
+      footer: getSetting(db, 'receipt_footer', ''),
+      showLogo: getSetting(db, 'receipt_show_logo', true),
+    },
+    meta: [
+      { label: 'فاتورة', value: '#' + (order.number || order.id) },
+      { label: 'التاريخ', value: (order.closed_at || order.created_at || '').replace('T', ' ').slice(0, 16) },
+      { label: 'النوع', value: TYPE_AR[order.type] || order.type },
+      ...(table && getSetting(db, 'receipt_show_table', true) ? [{ label: 'الطاولة', value: table.name }] : []),
+      ...(order.guests > 1 ? [{ label: 'أفراد', value: String(order.guests) }] : []),
+      ...(waiter ? [{ label: 'ويتر', value: waiter.name }] : []),
+      ...(driver && getSetting(db, 'receipt_show_driver', true) ? [{ label: 'درايفر', value: driver.name + (driver.phone ? ' · ' + driver.phone : '') }] : []),
+      ...(order.delivery_address ? [{ label: 'العنوان', value: order.delivery_address }] : []),
+      ...(cashier && getSetting(db, 'receipt_show_cashier', true) ? [{ label: 'كاشير', value: cashier.name }] : []),
+    ],
+    items: items.map((it) => ({
+      qty: it.qty, name: it.name,
+      modifiers: it.modifiers ? JSON.parse(it.modifiers) : [],
+      unit: money(it.unit_price), total: money(it.line_total), notes: it.notes || '',
+    })),
+    totals,
+    currency: getSetting(db, 'currency', 'ج.م'),
+    uuid: order.uuid || '',
+  };
+}
+
+function padLine(right, left, width) {
+  const a = String(right), b = String(left);
+  const gap = Math.max(1, width - a.length - b.length);
+  return a + ' '.repeat(gap) + b;
+}
+
+function toText(model, width = 48) {
+  const L = [];
+  L.push(model.shop.name);
+  if (model.shop.address) L.push(model.shop.address);
+  if (model.shop.phone) L.push(model.shop.phone);
+  L.push('-'.repeat(width));
+  for (const m of model.meta) L.push(padLine(m.label, m.value, width));
+  L.push('-'.repeat(width));
+  for (const it of model.items) {
+    L.push(padLine(`${it.qty} x ${it.name}`, it.total, width));
+    for (const mod of it.modifiers) L.push('  + ' + (mod.name || mod));
+    if (it.notes) L.push('  * ' + it.notes);
+  }
+  L.push('-'.repeat(width));
+  for (const t of model.totals) L.push(padLine(t.label, t.value, width));
+  L.push('-'.repeat(width));
+  if (model.shop.footer) L.push(model.shop.footer);
+  if (model.uuid) L.push('ETA: ' + model.uuid);
+  return L;
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function toHtml(model, opts = {}) {
+  const widthMm = opts.widthMm || 80;
+  const px = widthMm === 58 ? 384 : 576;
+  const rows = model.items.map((it) => `
+    <div class="ln">
+      <span class="q">${esc(it.qty)}</span>
+      <span class="n">${esc(it.name)}${it.modifiers.length ? `<i>${it.modifiers.map((m) => esc(m.name || m)).join(' + ')}</i>` : ''}${it.notes ? `<u>${esc(it.notes)}</u>` : ''}</span>
+      <span class="p">${esc(it.unit)}</span>
+      <span class="t">${esc(it.total)}</span>
+    </div>`).join('');
+  const num = (v) => (/^[\d#\/:.,\- ]+$/.test(String(v)) ? `<span class="num">${esc(v)}</span>` : esc(v));
+  const meta = model.meta.map((m) => `<div class="meta"><b>${esc(m.label)}</b>${num(m.value)}</div>`).join('');
+  const totals = model.totals.map((t) => `<div class="tot${t.bold ? ' b' : ''}${t.big ? ' big' : ''}"><b>${esc(t.label)}</b><span>${esc(t.value)}</span></div>`).join('');
+  return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
+<style>
+  html,body{margin:0;padding:0;background:#fff;color:#000;}
+  body{width:${px}px;font-family:"Cairo","Noto Sans Arabic",sans-serif;font-size:${widthMm === 58 ? 15 : 19}px;line-height:1.35;padding:8px 10px 18px;}
+  .logo{width:64px;height:64px;margin:0 auto 4px;border-radius:14px;background:#4B2142;display:flex;align-items:center;justify-content:center;}
+  .logo svg{width:44px;height:44px}
+  h1{font-size:${widthMm === 58 ? 22 : 28}px;margin:2px 0;text-align:center;font-weight:800;letter-spacing:-.3px}
+  .sub{text-align:center;font-size:${widthMm === 58 ? 12 : 14}px;margin:0}
+  hr{border:0;border-top:1px dashed #000;margin:6px 0}
+  .meta{display:flex;justify-content:space-between;font-size:${widthMm === 58 ? 12 : 14}px;margin:1px 0}
+  .num{direction:ltr;unicode-bidi:isolate}
+  .hd{display:flex;gap:4px;font-size:${widthMm === 58 ? 11 : 13}px;font-weight:700;border-bottom:1px solid #000;padding-bottom:2px;margin-bottom:2px}
+  .ln{display:flex;gap:4px;align-items:baseline;font-size:${widthMm === 58 ? 12 : 15}px;margin:2px 0}
+  .q{width:40px;font-weight:700;flex:0 0 40px}
+  .hd .q{font-size:${widthMm === 58 ? 10 : 11}px}
+  .n{flex:1;display:flex;flex-direction:column}
+  .n i{font-style:normal;font-size:.8em}
+  .n u{text-decoration:none;font-size:.8em}
+  .p{width:52px;text-align:left}
+  .t{width:58px;text-align:left;font-weight:700}
+  .tot{display:flex;justify-content:space-between;font-size:${widthMm === 58 ? 13 : 16}px;margin:2px 0}
+  .tot.big{font-size:${widthMm === 58 ? 20 : 26}px;font-weight:800;border-top:2px solid #000;border-bottom:2px solid #000;padding:4px 0;margin:4px 0}
+  .foot{text-align:center;font-size:${widthMm === 58 ? 12 : 14}px;margin-top:8px}
+  .uuid{text-align:center;font-size:10px;direction:ltr;letter-spacing:.4px}
+</style></head><body>
+  ${model.shop.showLogo ? `<div class="logo"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>` : ''}
+  <h1>${esc(model.shop.name)}</h1>
+  ${model.shop.address ? `<p class="sub">${esc(model.shop.address)}</p>` : ''}
+  ${model.shop.phone ? `<p class="sub">${esc(model.shop.phone)}</p>` : ''}
+  ${model.shop.taxNumber ? `<p class="sub">س.ت ${esc(model.shop.taxNumber)}</p>` : ''}
+  <hr>
+  ${meta}
+  <hr>
+  <div class="hd"><span class="q">كمية</span><span class="n">الصنف</span><span class="p">السعر</span><span class="t">الإجمالي</span></div>
+  ${rows}
+  <hr>
+  ${totals}
+  <div class="foot">${esc(model.shop.footer)}</div>
+  ${model.uuid ? `<div class="uuid">${esc(model.uuid)}</div>` : ''}
+</body></html>`;
+}
+
+module.exports = { buildReceiptModel, toText, toHtml, money, TYPE_AR, PAY_AR };

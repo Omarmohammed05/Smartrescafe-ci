@@ -1,0 +1,1393 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { getSetting, setSetting, audit, verifyPin, nextOrderNumber, r2, nowLocal, permsOf, can, PERMS } = require('../core/db');
+const license = require('../core/license');
+const receipt = require('../core/receipt');
+const printService = require('../core/print/service');
+
+const VERSION = require('../../package.json').version;
+const RENDERER = path.join(__dirname, '..', 'renderer');
+
+// Which permission a route needs. Reads stay open where the screen is the gate (a waiter
+// has to see the menu to sell); writes are checked by the module they change.
+function permFor(method, p) {
+  const write = !['GET', 'HEAD'].includes(method);
+  if (p.startsWith('/api/license')) return 'license';
+  if (p.startsWith('/api/backup')) return 'backup';
+  if (p === '/api/settings') return write ? 'settings' : null;
+  if (p.startsWith('/api/roles')) return 'staff';
+  if (p.startsWith('/api/staff') || p.startsWith('/api/users')) return write ? 'staff' : null;
+  if (p.startsWith('/api/reports')) return 'reports';
+  if (p.startsWith('/api/closings')) return write ? 'closing' : 'reports';
+  if (p.startsWith('/api/profit')) return 'profit';
+  if (p.startsWith('/api/customers')) return 'customers';
+  if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
+  if (p.startsWith('/api/reservations')) return 'reservations';
+  if (p.startsWith('/api/suppliers') || p.startsWith('/api/purchases')) return 'purchases';
+  if (p.startsWith('/api/stock')) return write ? 'stock' : null;
+  if (p.startsWith('/api/items') || p.startsWith('/api/categories') || p.startsWith('/api/menu')
+    || p.startsWith('/api/modifier')) return write ? 'menu' : null;
+  if (p.startsWith('/api/kitchen')) return 'kitchen';
+  if (/\/discount$/.test(p)) return 'discount';
+  if (/\/void$/.test(p)) return 'void';
+  if (p.startsWith('/api/order-items') && write) return 'void';
+  return null;
+}
+
+function json(res, code, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(data);
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > 2e6) req.destroy(); });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { reject(new Error('JSON غير صالح')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+
+function serveStatic(req, res, urlPath) {
+  const rel = urlPath === '/' ? '/index.html' : urlPath;
+  const file = path.join(RENDERER, path.normalize(rel).replace(/^([/\\])+/, ''));
+  if (!file.startsWith(RENDERER)) { res.writeHead(403); return res.end(); }
+  fs.readFile(file, (err, buf) => {
+    if (err) { res.writeHead(404); return res.end('not found'); }
+    res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
+    res.end(buf);
+  });
+}
+
+function recalc(db, orderId) {
+  const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+  const items = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void'").all(orderId);
+  const subtotal = r2(items.reduce((s, i) => s + Number(i.line_total || 0), 0));
+  const discount = r2(o.discount_pct ? subtotal * o.discount_pct / 100 : o.discount);
+  const base = Math.max(0, r2(subtotal - discount));
+  const service_total = r2(base * (o.service_rate || 0) / 100);
+  const tax_total = r2((base + service_total) * (o.tax_rate || 0) / 100);
+  const total = r2(base + service_total + tax_total + Number(o.delivery_fee || 0));
+  db.prepare('UPDATE orders SET subtotal=?, discount=?, service_total=?, tax_total=?, total=? WHERE id=?')
+    .run(subtotal, discount, service_total, tax_total, total, orderId);
+  return db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+}
+
+function orderFull(db, orderId) {
+  const o = db.prepare(`SELECT o.*, t.name AS table_name, u.name AS cashier_name, w.name AS waiter_name,
+      d.name AS driver_name, z.name AS zone_name
+    FROM orders o LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN users u ON u.id=o.cashier_id
+    LEFT JOIN users w ON w.id=o.waiter_id LEFT JOIN drivers d ON d.id=o.driver_id
+    LEFT JOIN zones z ON z.id=o.zone_id WHERE o.id=?`).get(orderId);
+  if (!o) return null;
+  o.items = db.prepare('SELECT * FROM order_items WHERE order_id=? ORDER BY id').all(orderId)
+    .map((i) => ({ ...i, modifiers: i.modifiers ? JSON.parse(i.modifiers) : [] }));
+  o.payments = db.prepare('SELECT * FROM payments WHERE order_id=? ORDER BY id').all(orderId);
+  return o;
+}
+
+
+function hasRecipe(db, itemId) {
+  return db.prepare('SELECT COUNT(*) c FROM recipes WHERE item_id=?').get(itemId).c > 0;
+}
+
+function recipeCost(db, itemId) {
+  const rows = db.prepare(`SELECT r.qty, s.cost FROM recipes r JOIN stock_items s ON s.id=r.stock_item_id WHERE r.item_id=?`).all(itemId);
+  return r2(rows.reduce((a, b) => a + Number(b.qty) * Number(b.cost), 0));
+}
+
+function recipeReport(db, itemId) {
+  const item = db.prepare('SELECT * FROM items WHERE id=?').get(itemId);
+  const lines = db.prepare(`SELECT r.id, r.stock_item_id, r.qty, s.name, s.unit, s.cost, s.qty AS on_hand
+    FROM recipes r JOIN stock_items s ON s.id=r.stock_item_id WHERE r.item_id=? ORDER BY r.id`).all(itemId);
+  const fromRecipe = r2(lines.reduce((a, b) => a + Number(b.qty) * Number(b.cost), 0));
+  const cost = lines.length ? fromRecipe : Number(item.cost || 0);
+  const price = Number(item.price || 0);
+  const profit = r2(price - cost);
+  const stockItems = db.prepare('SELECT id,name,unit,cost,qty FROM stock_items WHERE active=1 ORDER BY name').all();
+  return {
+    item: { id: item.id, name: item.name, price, cost: Number(item.cost || 0) },
+    lines: lines.map((l) => ({ ...l, line_cost: r2(Number(l.qty) * Number(l.cost)) })),
+    computed_cost: cost, profit, margin: price ? Math.round((profit / price) * 1000) / 10 : 0,
+    portions_left: lines.length ? Math.floor(Math.min(...lines.map((l) => (Number(l.on_hand) / Number(l.qty))))) : null,
+    stock_items: stockItems,
+  };
+}
+
+function recalcAllCosts(db) {
+  for (const it of db.prepare('SELECT id FROM items').all()) {
+    if (hasRecipe(db, it.id)) db.prepare('UPDATE items SET cost=? WHERE id=?').run(recipeCost(db, it.id), it.id);
+  }
+}
+
+// A paid order consumes its recipes: stock goes down and the move is recorded, so the
+// stock count and the profit figure come from the same numbers.
+function consumeStock(db, orderId, userId) {
+  const lines = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void'").all(orderId);
+  let moved = 0;
+  for (const line of lines) {
+    const rec = db.prepare(`SELECT r.qty, r.stock_item_id FROM recipes r WHERE r.item_id=?`).all(line.item_id);
+    for (const r of rec) {
+      const take = r2(Number(r.qty) * Number(line.qty));
+      if (take <= 0) continue;
+      db.prepare('UPDATE stock_items SET qty=qty-? WHERE id=?').run(take, r.stock_item_id);
+      db.prepare('INSERT INTO stock_moves(stock_item_id,qty,kind,ref,user_id,at) VALUES(?,?,?,?,?,?)')
+        .run(r.stock_item_id, -take, 'sale', 'order:' + orderId, userId, nowLocal());
+      moved++;
+    }
+  }
+  return moved;
+}
+function money2(n) { return (Math.round((Number(n) || 0) * 100) / 100).toFixed(2); }
+
+function safeJson(s) { try { return JSON.parse(s); } catch { return null; } }
+
+function rangeOf(url) {
+  const day = nowLocal().slice(0, 10);
+  const from = url.searchParams.get('from') || day + ' 00:00:00';
+  const to = url.searchParams.get('to') || nowLocal();
+  return { from, to };
+}
+
+function reportSummary(db, range, shiftId = null) {
+  // A shift closing is scoped by order.shift_id; a date report is scoped by clock time.
+  // Attribution by shift_id keeps payments made in the same second the shift opened in the right bucket.
+  const where = shiftId ? 'shift_id = ?' : 'closed_at BETWEEN ? AND ?';
+  const args = shiftId ? [shiftId] : [range.from, range.to];
+  const paid = db.prepare(`SELECT * FROM orders WHERE status='paid' AND ${where}`).all(...args);
+  const gross = r2(paid.reduce((a, o) => a + Number(o.subtotal), 0));
+  const discount = r2(paid.reduce((a, o) => a + Number(o.discount), 0));
+  const service = r2(paid.reduce((a, o) => a + Number(o.service_total), 0));
+  const tax = r2(paid.reduce((a, o) => a + Number(o.tax_total), 0));
+  const total = r2(paid.reduce((a, o) => a + Number(o.total), 0));
+  const by_method = db.prepare(`SELECT p.method, SUM(p.amount) amount FROM payments p JOIN orders o ON o.id=p.order_id
+    WHERE o.status='paid' AND o.${where} GROUP BY p.method`).all(...args)
+    .map((m) => ({ method: m.method, amount: r2(m.amount) }));
+  const by_type = db.prepare(`SELECT type, COUNT(*) orders, SUM(total) total FROM orders
+    WHERE status='paid' AND ${where} GROUP BY type`).all(...args)
+    .map((t) => ({ type: t.type, orders: t.orders, total: r2(t.total) }));
+  const voidWhere = shiftId ? 'shift_id = ?' : 'created_at BETWEEN ? AND ?';
+  const voids = db.prepare(`SELECT COUNT(*) c FROM orders WHERE status='void' AND ${voidWhere}`).get(...args).c;
+  return {
+    from: range.from, to: range.to,
+    orders: paid.length, guests: paid.reduce((a, o) => a + Number(o.guests || 0), 0),
+    gross, discount, service, tax, total, voids,
+    avg_ticket: paid.length ? r2(total / paid.length) : 0,
+    by_method, by_type,
+  };
+}
+
+// Cash actually taken on one shift. Attribution is by order.shift_id, not by clock time,
+// so a payment made in the same second the shift opened still lands in the right drawer.
+function shiftCash(db, shift) {
+  const s = db.prepare(`SELECT COALESCE(SUM(p.amount),0) s FROM payments p JOIN orders o ON o.id=p.order_id
+    WHERE o.shift_id=? AND o.status='paid' AND p.method='cash'`).get(shift.id).s;
+  return r2(Number(s));
+}
+
+function reportItems(db, range) {
+  const rows = db.prepare(`SELECT oi.item_id, oi.name, SUM(oi.qty) qty, SUM(oi.line_total) revenue
+    FROM order_items oi JOIN orders o ON o.id=oi.order_id
+    WHERE o.status='paid' AND oi.status<>'void' AND o.closed_at BETWEEN ? AND ?
+    GROUP BY oi.item_id, oi.name ORDER BY revenue DESC`).all(range.from, range.to);
+  const items = rows.map((r) => {
+    const it = db.prepare('SELECT cost FROM items WHERE id=?').get(r.item_id) || { cost: 0 };
+    const cost = r2(Number(it.cost || 0) * Number(r.qty));
+    const revenue = r2(r.revenue);
+    return { item_id: r.item_id, name: r.name, qty: Number(r.qty), revenue, cost, profit: r2(revenue - cost),
+      margin: revenue ? Math.round(((revenue - cost) / revenue) * 1000) / 10 : 0 };
+  });
+  return { items, totals: {
+    qty: items.reduce((a, b) => a + b.qty, 0),
+    revenue: r2(items.reduce((a, b) => a + b.revenue, 0)),
+    cost: r2(items.reduce((a, b) => a + b.cost, 0)),
+    profit: r2(items.reduce((a, b) => a + b.profit, 0)),
+  } };
+}
+
+function createServer(opts = {}) {
+  const db = opts.db;
+  const renderPng = opts.renderPng || null;
+  const outDir = opts.outDir;
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    const p = url.pathname;
+
+    if (!p.startsWith('/api/')) return serveStatic(req, res, p);
+
+    try {
+      const token = req.headers['x-token'] || url.searchParams.get('t');
+      const session = token ? db.prepare('SELECT * FROM sessions WHERE token=?').get(token) : null;
+      const user = session ? db.prepare('SELECT id,name,role,role_id,branch_id FROM users WHERE id=?').get(session.user_id) : null;
+      const lic = license.state(db);
+
+      // ---- public routes
+      if (p === '/api/health' && req.method === 'GET') {
+        return json(res, 200, { ok: true, version: VERSION, time: new Date().toISOString() });
+      }
+      if (p === '/api/login' && req.method === 'POST') {
+        const { userId, pin } = await readBody(req);
+        const u = db.prepare('SELECT * FROM users WHERE id=? AND active=1').get(userId);
+        if (!u) return json(res, 401, { error: 'المستخدم مش موجود' });
+        if (!verifyPin(pin, u.pin_hash)) {
+          audit(db, u.id, 'login_failed', 'user', u.id, {});
+          return json(res, 401, { error: 'الرقم السري غلط' });
+        }
+        const t = crypto.randomBytes(24).toString('hex');
+        const now = new Date();
+        db.prepare('INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)')
+          .run(t, u.id, now.toISOString(), new Date(now.getTime() + 12 * 3600e3).toISOString());
+        audit(db, u.id, 'login', 'user', u.id, { role: u.role });
+        return json(res, 200, { token: t, user: { id: u.id, name: u.name, role: u.role } });
+      }
+      const imgMatch = p.match(/^\/api\/images\/(.+)$/);
+      if (imgMatch && req.method === 'GET') {
+        const dir = path.join(opts.dataDir || path.join(process.cwd(), 'data'), 'images');
+        const file = path.join(dir, path.basename(imgMatch[1]));
+        if (!fs.existsSync(file)) { res.writeHead(404); return res.end(); }
+        res.writeHead(200, { 'content-type': 'image/' + (file.endsWith('.png') ? 'png' : 'jpeg'), 'cache-control': 'max-age=300' });
+        return res.end(fs.readFileSync(file));
+      }
+      if (p === '/api/users' && req.method === 'GET') {
+        return json(res, 200, { users: db.prepare(`SELECT u.id,u.name,u.role,u.role_id,COALESCE(r.name,u.role) role_name FROM users u LEFT JOIN roles r ON r.id=u.role_id WHERE u.active=1 ORDER BY u.id`).all() });
+      }
+      if (p === '/api/license' && req.method === 'GET') {
+        return json(res, 200, { ...lic, product: license.PRODUCT, version: VERSION });
+      }
+      if (!user) return json(res, 401, { error: 'محتاج تسجيل دخول' });
+
+      // read-only guard: after the trial or an expired licence, everything that writes is refused
+      const WRITE = !['GET', 'HEAD'].includes(req.method);
+      const ALLOWED_WHEN_LOCKED = ['/api/license', '/api/license/activate', '/api/logout', '/api/backup'];
+      if (WRITE && !lic.writeAllowed && !ALLOWED_WHEN_LOCKED.includes(p)) {
+        return json(res, 423, {
+          error: 'النسخة دي وقفت عن الكتابة. البيانات والتقارير والنسخ الاحتياطي شغالين، بس مش هينفع تبيع أو تعدل لحد ما تفعّل الترخيص.',
+          license: lic,
+        });
+      }
+
+      // role permissions: the screen hides what a role cannot do, and this refuses it anyway
+      const perms = permsOf(db, user);
+      const need = permFor(req.method, p);
+      if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+
+      if (p === '/api/license/activate' && req.method === 'POST') {
+        const { text } = await readBody(req);
+        const r = license.activate(db, text);
+        if (!r.ok) return json(res, 400, { error: r.error });
+        audit(db, user.id, 'license_activated', 'license', 1, { customer: r.payload.customer });
+        return json(res, 200, { ok: true, license: license.state(db) });
+      }
+
+      if (p === '/api/logout' && req.method === 'POST') {
+        db.prepare('DELETE FROM sessions WHERE token=?').run(token);
+        return json(res, 200, { ok: true });
+      }
+
+      if (p === '/api/boot' && req.method === 'GET') {
+        const printers = db.prepare('SELECT * FROM printers WHERE active=1 ORDER BY is_default DESC, id').all();
+        return json(res, 200, {
+          user, perms: permsOf(db, user), license: lic, version: VERSION,
+          settings: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map((r) => {
+            try { return [r.key, JSON.parse(r.value)]; } catch { return [r.key, r.value]; }
+          })),
+          printers,
+          branch: db.prepare('SELECT * FROM branches WHERE id=?').get(user.branch_id) || db.prepare('SELECT * FROM branches LIMIT 1').get(),
+          shift: db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id) || null,
+        });
+      }
+
+      if (p === '/api/tables' && req.method === 'GET') {
+        const areas = db.prepare('SELECT * FROM areas ORDER BY sort, id').all();
+        const tables = db.prepare('SELECT * FROM tables WHERE active=1 ORDER BY area_id, id').all();
+        const openOrders = db.prepare("SELECT id, table_id, number, total, guests, created_at, status FROM orders WHERE status IN ('open','held') AND table_id IS NOT NULL").all();
+        const byTable = new Map(openOrders.map((o) => [o.table_id, o]));
+        return json(res, 200, {
+          areas,
+          tables: tables.map((t) => ({ ...t, order: byTable.get(t.id) || null, status: byTable.has(t.id) ? 'occupied' : t.status })),
+          free: tables.filter((t) => !byTable.has(t.id)).length,
+          busy: byTable.size,
+        });
+      }
+
+      if (p === '/api/menu' && req.method === 'GET') {
+        const cats = db.prepare('SELECT * FROM categories WHERE active=1 ORDER BY sort, id').all();
+        const items = db.prepare('SELECT * FROM items WHERE active=1 ORDER BY sort, id').all();
+        const groups = db.prepare('SELECT * FROM modifier_groups').all();
+        const mods = db.prepare('SELECT * FROM modifiers ORDER BY sort, id').all();
+        return json(res, 200, {
+          categories: cats.map((c) => ({ ...c, items: items.filter((i) => i.category_id === c.id).map((i) => ({
+            ...i, modifiers: groups.filter((g) => g.item_id === i.id).map((g) => ({ ...g, options: mods.filter((m) => m.group_id === g.id) })),
+          })) })),
+          items,
+        });
+      }
+
+      if (p === '/api/orders-list' && req.method === 'GET') {
+        const orders = db.prepare(`SELECT o.id,o.number,o.type,o.total,o.created_at,o.guests,t.name AS table_name
+          FROM orders o LEFT JOIN tables t ON t.id=o.table_id
+          WHERE o.status IN ('open','held') ORDER BY o.created_at DESC`).all();
+        return json(res, 200, { orders });
+      }
+
+      if (p === '/api/orders' && req.method === 'POST') {
+        const b = await readBody(req);
+        const now = nowLocal();
+        const branchId = user.branch_id;
+        const shift = db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
+        const number = nextOrderNumber(db, branchId);
+        const taxRate = Number(getSetting(db, 'tax_rate', 14));
+        const serviceRate = getSetting(db, 'service_enabled', true) ? Number(getSetting(db, 'service_rate', 12)) : 0;
+        const zone = b.zoneId ? db.prepare('SELECT * FROM zones WHERE id=?').get(b.zoneId) : null;
+        const info = db.prepare(`INSERT INTO orders(number,branch_id,type,table_id,waiter_id,cashier_id,shift_id,customer_id,guests,service_rate,tax_rate,delivery_address,notes,created_at,zone_id,driver_id,delivery_fee)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+          .run(number, branchId, b.type || 'dine_in', b.tableId || null, b.waiterId || null, user.id, shift ? shift.id : null,
+            b.customerId || null, b.guests || 1, serviceRate, taxRate, b.deliveryAddress || null, b.notes || null, now,
+            zone ? zone.id : null, b.driverId || null, zone ? r2(zone.fee) : 0);
+        const id = info.lastInsertRowid;
+        if (b.tableId) db.prepare("UPDATE tables SET status='occupied', current_order_id=? WHERE id=?").run(id, b.tableId);
+        audit(db, user.id, 'order_open', 'order', id, { table: b.tableId, type: b.type });
+        return json(res, 200, { order: orderFull(db, id) });
+      }
+
+      let m;
+      if ((m = p.match(/^\/api\/orders\/(\d+)$/)) && req.method === 'GET') {
+        const o = orderFull(db, Number(m[1]));
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        return json(res, 200, { order: o });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        if (b.customerId !== undefined) db.prepare('UPDATE orders SET customer_id=? WHERE id=?').run(b.customerId || null, orderId);
+        if (b.guests !== undefined) db.prepare('UPDATE orders SET guests=? WHERE id=?').run(Number(b.guests) || 1, orderId);
+        if (b.notes !== undefined) db.prepare('UPDATE orders SET notes=? WHERE id=?').run(b.notes, orderId);
+        if (b.deliveryAddress !== undefined) db.prepare('UPDATE orders SET delivery_address=? WHERE id=?').run(b.deliveryAddress, orderId);
+        if (b.zoneId !== undefined) {
+          const zone = b.zoneId ? db.prepare('SELECT * FROM zones WHERE id=?').get(b.zoneId) : null;
+          db.prepare('UPDATE orders SET zone_id=?, delivery_fee=?, type=? WHERE id=?')
+            .run(zone ? zone.id : null, zone ? r2(zone.fee) : 0, zone || o.type === 'delivery' ? 'delivery' : o.type, orderId);
+        }
+        if (b.driverId !== undefined) db.prepare('UPDATE orders SET driver_id=? WHERE id=?').run(b.driverId || null, orderId);
+        recalc(db, orderId);
+        audit(db, user.id, 'order_update', 'order', orderId, Object.keys(b));
+        return json(res, 200, { order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/items$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        const item = db.prepare('SELECT * FROM items WHERE id=?').get(b.itemId);
+        if (!item) return json(res, 400, { error: 'الصنف مش موجود' });
+        const mods = Array.isArray(b.modifiers) ? b.modifiers : [];
+        const modPrice = mods.reduce((s, x) => s + Number(x.price || 0), 0);
+        const qty = Number(b.qty || 1);
+        const unit = r2(item.price + modPrice);
+        const line = r2(unit * qty);
+        const info = db.prepare(`INSERT INTO order_items(order_id,item_id,name,qty,unit_price,modifiers,notes,line_subtotal,line_total,status,printer_id,created_at)
+          VALUES(?,?,?,?,?,?,?,?,?,'new',?,?)`)
+          .run(orderId, item.id, item.name, qty, unit, mods.length ? JSON.stringify(mods) : null, b.notes || null, line, line, item.kitchen_printer_id, nowLocal());
+        recalc(db, orderId);
+        return json(res, 200, { itemId: info.lastInsertRowid, order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/order-items\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const row = db.prepare('SELECT * FROM order_items WHERE id=?').get(id);
+        if (!row) return json(res, 404, { error: 'السطر مش موجود' });
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          if (b.qty != null) {
+            const qty = Number(b.qty);
+            if (qty <= 0) db.prepare("UPDATE order_items SET status='void', void_reason=? WHERE id=?").run(b.reason || 'حذف', id);
+            else db.prepare('UPDATE order_items SET qty=?, line_subtotal=?, line_total=? WHERE id=?')
+              .run(qty, r2(row.unit_price * qty), r2(row.unit_price * qty), id);
+          }
+          if (b.notes != null) db.prepare('UPDATE order_items SET notes=? WHERE id=?').run(b.notes, id);
+          recalc(db, row.order_id);
+          return json(res, 200, { order: orderFull(db, row.order_id) });
+        }
+        if (req.method === 'DELETE') {
+          db.prepare("UPDATE order_items SET status='void', void_reason=? WHERE id=?").run('حذف من الكاشير', id);
+          recalc(db, row.order_id);
+          audit(db, user.id, 'order_item_void', 'order_item', id, { order: row.order_id });
+          return json(res, 200, { order: orderFull(db, row.order_id) });
+        }
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/send$/)) && req.method === 'POST') {
+        const orderId = Number(m[1]);
+        const pending = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status='new'").all(orderId);
+        if (!pending.length) return json(res, 400, { error: 'مفيش أصناف جديدة تتبعت' });
+        const model = receipt.buildReceiptModel(db, orderId, { kind: 'kitchen' });
+        model.meta = [{ label: 'مطبخ', value: 'طلب جديد' }, ...model.meta];
+        const res2 = await printService.printModel(db, model, { kind: 'kitchen', orderId, renderPng, outDir, userId: user.id });
+        db.prepare("UPDATE order_items SET status='sent', sent_at=? WHERE order_id=? AND status='new'").run(nowLocal(), orderId);
+        return json(res, 200, { print: res2, order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/pay$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        if (o.status === 'paid') return json(res, 400, { error: 'الطلب مدفوع بالفعل' });
+        // A sale paid while a shift is open belongs to that shift, even if the order was
+        // opened before the shift started; otherwise the drawer total comes out short.
+        if (!o.shift_id) {
+          const openShift = db.prepare("SELECT id FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id)
+            || db.prepare("SELECT id FROM shifts WHERE branch_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.branch_id);
+          if (openShift) { db.prepare('UPDATE orders SET shift_id=? WHERE id=?').run(openShift.id, orderId); o.shift_id = openShift.id; }
+        }
+        const cust = o.customer_id ? db.prepare('SELECT * FROM customers WHERE id=?').get(o.customer_id) : null;
+        const beforeRow = db.prepare('SELECT COALESCE(SUM(amount),0) s FROM payments WHERE order_id=?').get(orderId);
+        const alreadyPaid = r2(beforeRow.s);
+        const pointValue = Number(getSetting(db, 'loyalty_point_value', 0.25));
+        // loyalty points spent on this bill become a payment line of their own, so the invoice,
+        // the drawer and the customer's balance all agree on what happened.
+        const usePoints = Math.max(0, Math.floor(Number(b.points || 0)));
+        let pointsValue = 0;
+        if (usePoints > 0) {
+          if (!cust) return json(res, 400, { error: 'الطلب مش مربوط بعميل' });
+          if (usePoints > Number(cust.points)) return json(res, 400, { error: 'نقاط العميل أقل من كده' });
+          const due = r2(Number(o.total) - alreadyPaid);
+          pointsValue = r2(Math.min(r2(usePoints * pointValue), due));
+          if (pointsValue <= 0) return json(res, 400, { error: 'النقاط مش هتغطي أي جزء من الفاتورة' });
+          db.prepare('INSERT INTO payments(order_id,method,amount,tendered,change,ref,user_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
+            .run(orderId, 'points', pointsValue, pointsValue, 0, usePoints + ' نقطة', user.id, nowLocal());
+          db.prepare('UPDATE customers SET points=points-? WHERE id=?').run(usePoints, cust.id);
+          db.prepare('INSERT INTO customer_moves(customer_id,kind,amount,order_id,reason,user_id,at) VALUES(?,?,?,?,?,?,?)')
+            .run(cust.id, 'points', -usePoints, orderId, 'استخدام نقاط في فاتورة', user.id, nowLocal());
+        }
+        const method = b.method || 'cash';
+        if (method === 'credit' && !cust) return json(res, 400, { error: 'البيع الآجل محتاج عميل' });
+        const remaining = r2(Number(o.total) - alreadyPaid - pointsValue);
+        const amount = r2(b.amount != null ? b.amount : Math.max(0, remaining));
+        const tendered = r2(b.tendered != null ? b.tendered : amount);
+        const change = r2(Math.max(0, tendered - amount));
+        db.prepare('INSERT INTO payments(order_id,method,amount,tendered,change,ref,user_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
+          .run(orderId, method, amount, tendered, change, b.ref || null, user.id, nowLocal());
+        const paidRow = db.prepare('SELECT SUM(amount) s FROM payments WHERE order_id=?').get(orderId);
+        const paid = r2(paidRow.s);
+        const done = paid + 0.009 >= Number(o.total);
+        db.prepare('UPDATE orders SET paid=?, change_due=?, status=?, closed_at=? WHERE id=?')
+          .run(paid, change, done ? 'paid' : 'open', done ? nowLocal() : null, orderId);
+        if (done && o.table_id) db.prepare("UPDATE tables SET status='free', current_order_id=NULL WHERE id=?").run(o.table_id);
+        if (done) consumeStock(db, orderId, user.id);
+        // a credit sale goes on the customer's account instead of into the drawer
+        if (done && method === 'credit' && cust) {
+          db.prepare('UPDATE customers SET balance=balance+? WHERE id=?').run(amount, cust.id);
+          db.prepare('INSERT INTO customer_moves(customer_id,kind,amount,order_id,reason,user_id,at) VALUES(?,?,?,?,?,?,?)')
+            .run(cust.id, 'credit', amount, orderId, 'بيع آجل', user.id, nowLocal());
+        }
+        // and the bill earns points, so the loyalty balance moves without anyone typing it
+        if (done && cust && getSetting(db, 'loyalty_enabled', true)) {
+          const per = Number(getSetting(db, 'loyalty_earn_per', 10)) || 10;
+          const earned = Math.floor(Number(o.total) / per);
+          if (earned > 0) {
+            db.prepare('UPDATE customers SET points=points+? WHERE id=?').run(earned, cust.id);
+            db.prepare('INSERT INTO customer_moves(customer_id,kind,amount,order_id,reason,user_id,at) VALUES(?,?,?,?,?,?,?)')
+              .run(cust.id, 'points', earned, orderId, 'نقاط من فاتورة', user.id, nowLocal());
+          }
+        }
+        let printed = null;
+        if (done && b.print !== false) printed = await printService.printOrder(db, orderId, { renderPng, outDir, userId: user.id });
+        audit(db, user.id, 'order_pay', 'order', orderId, { method, amount, done });
+        return json(res, 200, { order: orderFull(db, orderId), print: printed, change });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/print$/)) && req.method === 'POST') {
+        const r = await printService.printOrder(db, Number(m[1]), { renderPng, outDir, userId: user.id });
+        return json(res, r.ok ? 200 : 502, r);
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/void$/)) && req.method === 'POST') {
+        const orderId = Number(m[1]);
+        const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        db.prepare("UPDATE orders SET status='void', closed_at=? WHERE id=?").run(nowLocal(), orderId);
+        if (o.table_id) db.prepare("UPDATE tables SET status='free', current_order_id=NULL WHERE id=?").run(o.table_id);
+        audit(db, user.id, 'order_void', 'order', orderId, {});
+        return json(res, 200, { ok: true });
+      }
+
+      if ((m = p.match(/^\/api\/receipt\/(\d+)\.html$/)) && req.method === 'GET') {
+        const width = Number(url.searchParams.get('width') || 80);
+        const model = receipt.buildReceiptModel(db, Number(m[1]));
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end(receipt.toHtml(model, { widthMm: width }).replace('</head>', '<link rel="stylesheet" href="/fonts/cairo.css"></head>'));
+      }
+
+      if (p === '/api/printers' && req.method === 'GET') {
+        return json(res, 200, { printers: db.prepare('SELECT * FROM printers WHERE active=1 ORDER BY is_default DESC, id').all() });
+      }
+
+      if ((m = p.match(/^\/api\/printers\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const fields = ['name', 'transport', 'host', 'port', 'width_mm', 'code_page', 'arabic_mode', 'active', 'is_default', 'kind'];
+        const sets = []; const vals = [];
+        for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+        vals.push(id);
+        db.prepare(`UPDATE printers SET ${sets.join(',')} WHERE id=?`).run(...vals);
+        audit(db, user.id, 'printer_update', 'printer', id, b);
+        return json(res, 200, { printer: db.prepare('SELECT * FROM printers WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/printers\/(\d+)\/test$/)) && req.method === 'POST') {
+        const r = await printService.testPrint(db, Number(m[1]), { renderPng, outDir, userId: user.id });
+        return json(res, r.ok ? 200 : 502, r);
+      }
+
+      if (p === '/api/print-jobs' && req.method === 'GET') {
+        return json(res, 200, { jobs: db.prepare('SELECT id,printer_id,kind,order_id,status,attempts,error,created_at,printed_at FROM print_jobs ORDER BY id DESC LIMIT 30').all() });
+      }
+
+      if (p === '/api/shifts/open' && req.method === 'POST') {
+        const b = await readBody(req);
+        const open = db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open'").get(user.id);
+        if (open) return json(res, 400, { error: 'فيه وردية مفتوحة بالفعل' });
+        const id = db.prepare("INSERT INTO shifts(branch_id,user_id,opened_at,opening_cash,status) VALUES(?,?,?,?,'open')")
+          .run(user.branch_id, user.id, nowLocal(), Number(b.openingCash || 0)).lastInsertRowid;
+        return json(res, 200, { shift: db.prepare('SELECT * FROM shifts WHERE id=?').get(id) });
+      }
+
+      if (p === '/api/shifts/close' && req.method === 'POST') {
+        const b = await readBody(req);
+        const shift = db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id);
+        if (!shift) return json(res, 400, { error: 'مفيش وردية مفتوحة' });
+        const cash = db.prepare(`SELECT COALESCE(SUM(p.amount),0) s FROM payments p JOIN orders o ON o.id=p.order_id
+          WHERE o.shift_id=? AND p.method='cash'`).get(shift.id).s;
+        const expected = r2(Number(shift.opening_cash) + Number(cash));
+        db.prepare("UPDATE shifts SET status='closed', closed_at=?, closing_cash=?, expected_cash=? WHERE id=?")
+          .run(nowLocal(), Number(b.closingCash || 0), expected, shift.id);
+        return json(res, 200, { shift: db.prepare('SELECT * FROM shifts WHERE id=?').get(shift.id), expected });
+      }
+
+      if (p === '/api/settings' && req.method === 'GET') {
+        return json(res, 200, { settings: Object.fromEntries(db.prepare('SELECT key,value FROM settings').all().map((r) => {
+          try { return [r.key, JSON.parse(r.value)]; } catch { return [r.key, r.value]; }
+        })) });
+      }
+      if (p === '/api/settings' && req.method === 'PATCH') {
+        const b = await readBody(req);
+        for (const [k, v] of Object.entries(b)) setSetting(db, k, v);
+        audit(db, user.id, 'settings_update', 'settings', null, Object.keys(b));
+        return json(res, 200, { ok: true });
+      }
+
+
+      // ---------------------------------------------------------------- editable entities
+      if (p === '/api/items' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
+        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
+          Number(b.price || 0), Number(b.cost || 0), b.tax_rate ?? null, b.unit || 'حبة', b.kitchen_printer_id || null, b.notes || null, b.sort || 0).lastInsertRowid;
+        audit(db, user.id, 'item_create', 'item', id, b);
+        return json(res, 200, { item: db.prepare('SELECT * FROM items WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/items\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const row = db.prepare('SELECT * FROM items WHERE id=?').get(id);
+        if (!row) return json(res, 404, { error: 'الصنف مش موجود' });
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const fields = ['category_id', 'name', 'name_en', 'code', 'barcode', 'price', 'cost', 'tax_rate', 'unit', 'kitchen_printer_id', 'active', 'notes', 'sort'];
+          const sets = []; const vals = [];
+          for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE items SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          audit(db, user.id, 'item_update', 'item', id, b);
+          return json(res, 200, { item: db.prepare('SELECT * FROM items WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          // an item that has ever been sold is hidden, never erased, so old invoices keep their lines
+          const used = db.prepare('SELECT COUNT(*) c FROM order_items WHERE item_id=?').get(id).c;
+          if (used) db.prepare('UPDATE items SET active=0 WHERE id=?').run(id);
+          else db.prepare('DELETE FROM items WHERE id=?').run(id);
+          audit(db, user.id, used ? 'item_hide' : 'item_delete', 'item', id, { used });
+          return json(res, 200, { ok: true, hidden: !!used });
+        }
+      }
+
+      if (p === '/api/categories' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
+        const id = db.prepare('INSERT INTO categories(name,color,printer_id,sort) VALUES(?,?,?,?)')
+          .run(b.name, b.color || '#3B8FD9', b.printer_id || null, b.sort || 0).lastInsertRowid;
+        audit(db, user.id, 'category_create', 'category', id, b);
+        return json(res, 200, { category: db.prepare('SELECT * FROM categories WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/categories\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const fields = ['name', 'name_en', 'color', 'printer_id', 'sort', 'active'];
+        const sets = []; const vals = [];
+        for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+        vals.push(id);
+        db.prepare(`UPDATE categories SET ${sets.join(',')} WHERE id=?`).run(...vals);
+        audit(db, user.id, 'category_update', 'category', id, b);
+        return json(res, 200, { category: db.prepare('SELECT * FROM categories WHERE id=?').get(id) });
+      }
+
+      if (p === '/api/tables' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'اسم الطاولة مطلوب' });
+        const id = db.prepare('INSERT INTO tables(branch_id,area_id,name,seats,shape) VALUES(?,?,?,?,?)')
+          .run(user.branch_id, b.area_id || null, b.name, Number(b.seats || 4), b.shape || 'square').lastInsertRowid;
+        audit(db, user.id, 'table_create', 'table', id, b);
+        return json(res, 200, { table: db.prepare('SELECT * FROM tables WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/tables\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const row = db.prepare('SELECT * FROM tables WHERE id=?').get(id);
+        if (!row) return json(res, 404, { error: 'الطاولة مش موجودة' });
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const fields = ['name', 'seats', 'area_id', 'shape', 'status', 'active'];
+          const sets = []; const vals = [];
+          for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE tables SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          audit(db, user.id, 'table_update', 'table', id, b);
+          return json(res, 200, { table: db.prepare('SELECT * FROM tables WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          const busy = db.prepare("SELECT COUNT(*) c FROM orders WHERE table_id=? AND status IN ('open','held')").get(id).c;
+          if (busy) return json(res, 400, { error: 'الطاولة عليها طلب مفتوح — اقفله الأول' });
+          db.prepare('UPDATE tables SET active=0 WHERE id=?').run(id);
+          audit(db, user.id, 'table_delete', 'table', id, {});
+          return json(res, 200, { ok: true });
+        }
+      }
+
+      // ---------------------------------------------------------------- cashier actions
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/split$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        const lineIds = (b.lineIds || []).map(Number).filter(Boolean);
+        if (!lineIds.length) return json(res, 400, { error: 'اختار الأصناف اللي هتتقسم' });
+        const marks = lineIds.map(() => '?').join(',');
+        const lines = db.prepare(`SELECT * FROM order_items WHERE order_id=? AND id IN (${marks}) AND status<>'void'`).all(orderId, ...lineIds);
+        if (!lines.length) return json(res, 400, { error: 'مفيش أصناف صالحة للتقسيم' });
+        if (lines.length === db.prepare("SELECT COUNT(*) c FROM order_items WHERE order_id=? AND status<>'void'").get(orderId).c) {
+          return json(res, 400, { error: 'الطلب كله في سطر واحد — مفيش حاجة تتقسم' });
+        }
+        const number = nextOrderNumber(db, o.branch_id);
+        const newId = db.prepare(`INSERT INTO orders(number,branch_id,type,table_id,waiter_id,cashier_id,shift_id,guests,service_rate,tax_rate,created_at,notes)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(number, o.branch_id, o.type, b.targetTableId || null, o.waiter_id, user.id, o.shift_id, 1,
+          o.service_rate, o.tax_rate, nowLocal(), 'تقسيم من #' + o.number).lastInsertRowid;
+        db.prepare(`UPDATE order_items SET order_id=? WHERE id IN (${marks})`).run(newId, ...lineIds);
+        if (b.targetTableId) db.prepare("UPDATE tables SET status='occupied', current_order_id=? WHERE id=?").run(newId, b.targetTableId);
+        recalc(db, orderId); recalc(db, newId);
+        audit(db, user.id, 'order_split', 'order', orderId, { newId, lines: lineIds.length });
+        return json(res, 200, { order: orderFull(db, orderId), split: orderFull(db, newId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/merge$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const srcId = Number(m[1]);
+        const dstId = Number(b.intoOrderId);
+        if (srcId === dstId) return json(res, 400, { error: 'مش ممكن تدمج الطلب مع نفسه' });
+        const src = db.prepare('SELECT * FROM orders WHERE id=?').get(srcId);
+        const dst = db.prepare('SELECT * FROM orders WHERE id=?').get(dstId);
+        if (!src || !dst) return json(res, 404, { error: 'طلب مش موجود' });
+        if (src.status === 'paid' || dst.status === 'paid') return json(res, 400, { error: 'فيه طلب مدفوع — مش هينفع' });
+        db.prepare('UPDATE order_items SET order_id=? WHERE order_id=?').run(dstId, srcId);
+        db.prepare("UPDATE orders SET status='void', closed_at=?, notes=? WHERE id=?").run(nowLocal(), 'اتدمج في #' + dst.number, srcId);
+        if (src.table_id) db.prepare("UPDATE tables SET status='free', current_order_id=NULL WHERE id=?").run(src.table_id);
+        recalc(db, dstId);
+        audit(db, user.id, 'order_merge', 'order', srcId, { into: dstId });
+        return json(res, 200, { order: orderFull(db, dstId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/move$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
+        if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        const target = db.prepare('SELECT * FROM tables WHERE id=?').get(b.tableId);
+        if (!target) return json(res, 404, { error: 'الطاولة مش موجودة' });
+        const taken = db.prepare("SELECT id FROM orders WHERE table_id=? AND status IN ('open','held') AND id<>?").get(b.tableId, orderId);
+        if (taken) return json(res, 400, { error: 'الطاولة عليها طلب تاني' });
+        if (o.table_id) db.prepare("UPDATE tables SET status='free', current_order_id=NULL WHERE id=?").run(o.table_id);
+        db.prepare('UPDATE orders SET table_id=? WHERE id=?').run(b.tableId, orderId);
+        db.prepare("UPDATE tables SET status='occupied', current_order_id=? WHERE id=?").run(orderId, b.tableId);
+        audit(db, user.id, 'order_move', 'order', orderId, { table: b.tableId });
+        return json(res, 200, { order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/discount$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const orderId = Number(m[1]);
+        if (b.pct != null && (Number(b.pct) < 0 || Number(b.pct) > 100)) return json(res, 400, { error: 'النسبة لازم تكون بين ٠ و١٠٠' });
+        db.prepare('UPDATE orders SET discount=?, discount_pct=? WHERE id=?')
+          .run(Number(b.amount || 0), Number(b.pct || 0), orderId);
+        const o = recalc(db, orderId);
+        if (o.discount > o.subtotal) return json(res, 400, { error: 'الخصم أكبر من الإجمالي' });
+        audit(db, user.id, 'order_discount', 'order', orderId, b);
+        return json(res, 200, { order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/hold$/)) && req.method === 'POST') {
+        const orderId = Number(m[1]);
+        db.prepare("UPDATE orders SET status='held' WHERE id=? AND status='open'").run(orderId);
+        audit(db, user.id, 'order_hold', 'order', orderId, {});
+        return json(res, 200, { order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/orders\/(\d+)\/recall$/)) && req.method === 'POST') {
+        const orderId = Number(m[1]);
+        db.prepare("UPDATE orders SET status='open' WHERE id=? AND status='held'").run(orderId);
+        audit(db, user.id, 'order_recall', 'order', orderId, {});
+        return json(res, 200, { order: orderFull(db, orderId) });
+      }
+
+      if ((m = p.match(/^\/api\/order-items\/(\d+)\/send$/)) && req.method === 'POST') {
+        const id = Number(m[1]);
+        const row = db.prepare('SELECT * FROM order_items WHERE id=?').get(id);
+        if (!row) return json(res, 404, { error: 'السطر مش موجود' });
+        db.prepare("UPDATE order_items SET status='sent', sent_at=? WHERE id=?").run(nowLocal(), id);
+        return json(res, 200, { order: orderFull(db, row.order_id) });
+      }
+
+      // ---------------------------------------------------------------- customers + staff
+      if (p === '/api/customers' && req.method === 'GET') {
+        const q = url.searchParams.get('q');
+        const rows = q
+          ? db.prepare('SELECT * FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY id DESC LIMIT 200').all('%' + q + '%', '%' + q + '%')
+          : db.prepare('SELECT * FROM customers ORDER BY id DESC LIMIT 200').all();
+        const stat = db.prepare("SELECT COUNT(*) orders, MAX(closed_at) last_visit, COALESCE(SUM(total),0) spent FROM orders WHERE customer_id=? AND status='paid'");
+        return json(res, 200, { customers: rows.map((c) => ({ ...c, ...stat.get(c.id) })) });
+      }
+      if (p === '/api/customers' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const id = db.prepare('INSERT INTO customers(name,phone,address,notes) VALUES(?,?,?,?)')
+            .run(b.name || null, b.phone || null, b.address || null, b.notes || null).lastInsertRowid;
+          audit(db, user.id, 'customer_create', 'customer', id, {});
+          return json(res, 200, { customer: db.prepare('SELECT * FROM customers WHERE id=?').get(id) });
+        } catch (e) { return json(res, 400, { error: 'رقم التليفون مستخدم بالفعل' }); }
+      }
+      if ((m = p.match(/^\/api\/customers\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const fields = ['name', 'phone', 'address', 'notes', 'points', 'balance'];
+        const sets = []; const vals = [];
+        for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+        vals.push(id);
+        db.prepare(`UPDATE customers SET ${sets.join(',')} WHERE id=?`).run(...vals);
+        return json(res, 200, { customer: db.prepare('SELECT * FROM customers WHERE id=?').get(id) });
+      }
+
+      if (p === '/api/staff' && req.method === 'GET') {
+        return json(res, 200, { staff: db.prepare('SELECT id,name,role,active,created_at FROM users ORDER BY id').all() });
+      }
+      if (p === '/api/staff' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
+        const pin = String(b.pin || '');
+        if (pin.length < 4) return json(res, 400, { error: 'الرقم السري ٤ أرقام على الأقل' });
+        const id = db.prepare('INSERT INTO users(branch_id,name,role,pin_hash) VALUES(?,?,?,?)')
+          .run(user.branch_id, b.name, b.role || 'cashier', require('../core/db').hashPin(pin)).lastInsertRowid;
+        audit(db, user.id, 'staff_create', 'user', id, { role: b.role });
+        return json(res, 200, { staff: db.prepare('SELECT id,name,role,active FROM users WHERE id=?').get(id) });
+      }
+      if ((m = p.match(/^\/api\/staff\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const sets = []; const vals = [];
+        for (const f of ['name', 'role', 'active']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (b.pin) { sets.push('pin_hash=?'); vals.push(require('../core/db').hashPin(String(b.pin))); }
+        if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+        vals.push(id);
+        db.prepare(`UPDATE users SET ${sets.join(',')} WHERE id=?`).run(...vals);
+        audit(db, user.id, 'staff_update', 'user', id, { ...b, pin: b.pin ? '***' : undefined });
+        return json(res, 200, { staff: db.prepare('SELECT id,name,role,active FROM users WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/printers\/(\d+)$/)) && req.method === 'DELETE') {
+        const id = Number(m[1]);
+        db.prepare('UPDATE printers SET active=0, is_default=0 WHERE id=?').run(id);
+        audit(db, user.id, 'printer_delete', 'printer', id, {});
+        return json(res, 200, { ok: true });
+      }
+
+
+      // ---------------------------------------------------------------- recipes, stock, profit
+      if (p === '/api/stock' && req.method === 'GET') {
+        const rows = db.prepare('SELECT * FROM stock_items WHERE active=1 ORDER BY name').all()
+          .map((x) => ({ ...x, value: r2(x.qty * x.cost), low: x.qty <= x.min_qty }));
+        return json(res, 200, { stock: rows, total_value: r2(rows.reduce((a, b) => a + b.value, 0)) });
+      }
+      if (p === '/api/stock' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
+        const id = db.prepare('INSERT INTO stock_items(name,unit,qty,min_qty,cost) VALUES(?,?,?,?,?)')
+          .run(b.name, b.unit || 'كجم', Number(b.qty || 0), Number(b.min_qty || 0), Number(b.cost || 0)).lastInsertRowid;
+        audit(db, user.id, 'stock_create', 'stock', id, b);
+        return json(res, 200, { item: db.prepare('SELECT * FROM stock_items WHERE id=?').get(id) });
+      }
+      if ((m = p.match(/^\/api\/stock\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['name', 'unit', 'qty', 'min_qty', 'cost', 'active']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE stock_items SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          if (b.cost !== undefined) recalcAllCosts(db);
+          audit(db, user.id, 'stock_update', 'stock', id, b);
+          return json(res, 200, { item: db.prepare('SELECT * FROM stock_items WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          const used = db.prepare('SELECT COUNT(*) c FROM recipes WHERE stock_item_id=?').get(id).c;
+          if (used) return json(res, 400, { error: 'المادة داخلة في وصفة — شيلها من الوصفة الأول' });
+          db.prepare('UPDATE stock_items SET active=0 WHERE id=?').run(id);
+          return json(res, 200, { ok: true });
+        }
+      }
+      if ((m = p.match(/^\/api\/stock\/(\d+)\/move$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const qty = Number(b.qty || 0);
+        if (!qty) return json(res, 400, { error: 'الكمية مطلوبة' });
+        db.prepare('UPDATE stock_items SET qty=qty+? WHERE id=?').run(qty, id);
+        db.prepare('INSERT INTO stock_moves(stock_item_id,qty,kind,ref,user_id,at) VALUES(?,?,?,?,?,?)')
+          .run(id, qty, b.kind || 'adjust', b.ref || null, user.id, nowLocal());
+        audit(db, user.id, 'stock_move', 'stock', id, { qty, kind: b.kind });
+        return json(res, 200, { item: db.prepare('SELECT * FROM stock_items WHERE id=?').get(id) });
+      }
+
+      if ((m = p.match(/^\/api\/recipes\/(\d+)$/))) {
+        const itemId = Number(m[1]);
+        const item = db.prepare('SELECT * FROM items WHERE id=?').get(itemId);
+        if (!item) return json(res, 404, { error: 'الصنف مش موجود' });
+        if (req.method === 'GET') {
+          return json(res, 200, recipeReport(db, itemId));
+        }
+        if (req.method === 'PUT') {
+          const b = await readBody(req);
+          const lines = (b.lines || []).filter((l) => l.stock_item_id && Number(l.qty) > 0);
+          const tx = db.transaction(() => {
+            db.prepare('DELETE FROM recipes WHERE item_id=?').run(itemId);
+            for (const l of lines) {
+              db.prepare('INSERT INTO recipes(item_id,stock_item_id,qty) VALUES(?,?,?)').run(itemId, Number(l.stock_item_id), Number(l.qty));
+            }
+            // a recipe sets the cost; removing the last line leaves the hand-typed cost alone
+            if (lines.length) db.prepare('UPDATE items SET cost=? WHERE id=?').run(recipeCost(db, itemId), itemId);
+          });
+          tx();
+          audit(db, user.id, 'recipe_update', 'item', itemId, { lines: lines.length });
+          return json(res, 200, recipeReport(db, itemId));
+        }
+      }
+
+      if (p === '/api/profit' && req.method === 'GET') {
+        const days = Number(url.searchParams.get('days') || 30);
+        const since = new Date(Date.now() - days * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+        const rows = db.prepare(`SELECT oi.item_id, oi.name, SUM(oi.qty) qty, SUM(oi.line_total) revenue
+          FROM order_items oi JOIN orders o ON o.id=oi.order_id
+          WHERE o.status='paid' AND oi.status<>'void' AND o.closed_at >= ?
+          GROUP BY oi.item_id, oi.name ORDER BY revenue DESC`).all(since);
+        const items = rows.map((r) => {
+          const it = db.prepare('SELECT price, cost FROM items WHERE id=?').get(r.item_id) || { price: 0, cost: 0 };
+          const cost = r2(Number(it.cost || 0) * Number(r.qty));
+          const revenue = r2(r.revenue);
+          const profit = r2(revenue - cost);
+          return { item_id: r.item_id, name: r.name, qty: Number(r.qty), revenue, cost, profit,
+            margin: revenue ? Math.round((profit / revenue) * 1000) / 10 : 0, has_recipe: !!db.prepare('SELECT COUNT(*) c FROM recipes WHERE item_id=?').get(r.item_id).c };
+        });
+        const totals = items.reduce((a, b) => ({ revenue: a.revenue + b.revenue, cost: a.cost + b.cost, profit: a.profit + b.profit, qty: a.qty + b.qty }), { revenue: 0, cost: 0, profit: 0, qty: 0 });
+        return json(res, 200, { days, items, totals: { ...totals, revenue: r2(totals.revenue), cost: r2(totals.cost), profit: r2(totals.profit) },
+          missing_recipe: items.filter((i) => !i.has_recipe).length });
+      }
+
+      // ---------------------------------------------------------------- kitchen
+      if (p === '/api/kitchen' && req.method === 'GET') {
+        const rows = db.prepare(`SELECT oi.id, oi.name, oi.qty, oi.notes, oi.modifiers, oi.status, oi.sent_at, oi.order_id,
+            o.number, o.type, t.name AS table_name, o.created_at
+          FROM order_items oi JOIN orders o ON o.id=oi.order_id LEFT JOIN tables t ON t.id=o.table_id
+          WHERE o.status IN ('open','held') AND oi.status IN ('sent','preparing','ready')
+          ORDER BY oi.sent_at, oi.id`).all();
+        return json(res, 200, { tickets: rows.map((r) => ({ ...r, modifiers: r.modifiers ? JSON.parse(r.modifiers) : [] })) });
+      }
+      if ((m = p.match(/^\/api\/kitchen\/(\d+)$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const allowed = ['sent', 'preparing', 'ready', 'served'];
+        if (!allowed.includes(b.status)) return json(res, 400, { error: 'حالة غير معروفة' });
+        db.prepare('UPDATE order_items SET status=? WHERE id=?').run(b.status, id);
+        audit(db, user.id, 'kitchen_status', 'order_item', id, { status: b.status });
+        return json(res, 200, { ok: true });
+      }
+
+
+      // ---------------------------------------------------------------- modifiers editor
+      if ((m = p.match(/^\/api\/items\/(\d+)\/modifiers$/)) && req.method === 'GET') {
+        const itemId = Number(m[1]);
+        const groups = db.prepare('SELECT * FROM modifier_groups WHERE item_id=? ORDER BY sort, id').all(itemId);
+        return json(res, 200, { groups: groups.map((g) => ({ ...g, options: db.prepare('SELECT * FROM modifiers WHERE group_id=? ORDER BY sort, id').all(g.id) })) });
+      }
+      if (p === '/api/modifier-groups' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name || !b.item_id) return json(res, 400, { error: 'الاسم والصنف مطلوبين' });
+        const id = db.prepare('INSERT INTO modifier_groups(item_id,name,required,max_select) VALUES(?,?,?,?)')
+          .run(Number(b.item_id), b.name, b.required ? 1 : 0, Number(b.max_select || 1)).lastInsertRowid;
+        audit(db, user.id, 'modifier_group_create', 'item', b.item_id, b);
+        return json(res, 200, { group: db.prepare('SELECT * FROM modifier_groups WHERE id=?').get(id) });
+      }
+      if ((m = p.match(/^\/api\/modifier-groups\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['name', 'required', 'max_select', 'sort']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE modifier_groups SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { group: db.prepare('SELECT * FROM modifier_groups WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          db.prepare('DELETE FROM modifiers WHERE group_id=?').run(id);
+          db.prepare('DELETE FROM modifier_groups WHERE id=?').run(id);
+          audit(db, user.id, 'modifier_group_delete', 'modifier_group', id, {});
+          return json(res, 200, { ok: true });
+        }
+      }
+      if (p === '/api/modifiers' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name || !b.group_id) return json(res, 400, { error: 'الاسم مطلوب' });
+        const id = db.prepare('INSERT INTO modifiers(group_id,name,price) VALUES(?,?,?)')
+          .run(Number(b.group_id), b.name, Number(b.price || 0)).lastInsertRowid;
+        return json(res, 200, { modifier: db.prepare('SELECT * FROM modifiers WHERE id=?').get(id) });
+      }
+      if ((m = p.match(/^\/api\/modifiers\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['name', 'price', 'sort']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE modifiers SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { modifier: db.prepare('SELECT * FROM modifiers WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          db.prepare('DELETE FROM modifiers WHERE id=?').run(id);
+          return json(res, 200, { ok: true });
+        }
+      }
+
+      // ---------------------------------------------------------------- reports
+      if (p === '/api/reports/summary' && req.method === 'GET') {
+        return json(res, 200, reportSummary(db, rangeOf(url)));
+      }
+      if (p === '/api/reports/hours' && req.method === 'GET') {
+        const date = url.searchParams.get('date') || nowLocal().slice(0, 10);
+        const rows = db.prepare(`SELECT substr(closed_at,12,2) h, COUNT(*) c, SUM(total) t
+          FROM orders WHERE status='paid' AND substr(closed_at,1,10)=? GROUP BY h ORDER BY h`).all(date);
+        const hours = [];
+        for (let i = 0; i < 24; i++) {
+          const hh = String(i).padStart(2, '0');
+          const row = rows.find((r) => r.h === hh);
+          hours.push({ hour: hh, orders: row ? row.c : 0, total: r2(row ? row.t : 0) });
+        }
+        return json(res, 200, { date, hours });
+      }
+      if (p === '/api/reports/items' && req.method === 'GET') {
+        return json(res, 200, reportItems(db, rangeOf(url)));
+      }
+      if (p === '/api/reports/print' && req.method === 'POST') {
+        const b = await readBody(req);
+        const range = { from: b.from || nowLocal().slice(0, 10) + ' 00:00:00', to: b.to || nowLocal() };
+        const sum = reportSummary(db, range);
+        const items = reportItems(db, range).items.slice(0, 18);
+        const model = {
+          shop: { name: getSetting(db, 'restaurant_name', 'Smart ResCafe'), address: 'تقرير مبيعات', phone: '', taxNumber: '', footer: 'تقرير من Smart ResCafe', showLogo: true },
+          meta: [{ label: 'من', value: range.from.slice(0, 16) }, { label: 'إلى', value: range.to.slice(0, 16) }, { label: 'فواتير', value: String(sum.orders) }],
+          items: items.map((i) => ({ qty: i.qty, name: i.name, modifiers: [], unit: money2(i.revenue), total: money2(i.revenue), notes: '' })),
+          totals: [
+            { label: 'إجمالي المبيعات', value: money2(sum.gross) },
+            { label: 'الخصم', value: money2(sum.discount) },
+            { label: 'الخدمة', value: money2(sum.service) },
+            { label: 'الضريبة', value: money2(sum.tax) },
+            { label: 'الصافي', value: money2(sum.total), bold: true, big: true },
+            ...sum.by_method.map((m) => ({ label: 'دفع ' + (m.method === 'cash' ? 'كاش' : m.method === 'card' ? 'فيزا' : m.method === 'wallet' ? 'محفظة' : m.method), value: money2(m.amount) })),
+          ],
+          currency: getSetting(db, 'currency', 'ج.م'), uuid: '',
+        };
+        const out = await printService.printModel(db, model, { kind: 'report', renderPng, outDir, userId: user.id });
+        audit(db, user.id, 'report_print', 'report', null, range);
+        return json(res, out.ok ? 200 : 502, out);
+      }
+      if (p === '/api/closings/preview' && req.method === 'GET') {
+        const shift = db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
+        const day = nowLocal().slice(0, 10);
+        const range = shift ? { from: shift.opened_at, to: nowLocal() } : { from: day + ' 00:00:00', to: nowLocal() };
+        const sum = shift ? reportSummary(db, range, shift.id) : reportSummary(db, range);
+        const cash = shift ? shiftCash(db, shift) : (sum.by_method.find((m) => m.method === 'cash') || { amount: 0 }).amount;
+        const opening = shift ? Number(shift.opening_cash) : 0;
+        return json(res, 200, { shift_id: shift ? shift.id : null, kind: shift ? 'shift' : 'day', opening_cash: opening,
+          cash_sales: cash, expected_cash: r2(opening + cash),
+          orders: sum.orders, total: sum.total, from: range.from });
+      }
+      if (p === '/api/closings' && req.method === 'GET') {
+        return json(res, 200, { closings: db.prepare('SELECT id,at,shift_id,kind,data FROM closings ORDER BY id DESC LIMIT 30').all().map((c) => ({ ...c, data: safeJson(c.data) })) });
+      }
+      if (p === '/api/closings' && req.method === 'POST') {
+        const b = await readBody(req);
+        const shift = db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
+        const day = nowLocal().slice(0, 10);
+        const range = shift ? { from: shift.opened_at, to: nowLocal() } : { from: day + ' 00:00:00', to: nowLocal() };
+        const sum = shift ? reportSummary(db, range, shift.id) : reportSummary(db, range);
+        const cash = shift ? shiftCash(db, shift) : (sum.by_method.find((m) => m.method === 'cash') || { amount: 0 }).amount;
+        const opening = shift ? Number(shift.opening_cash) : 0;
+        const expected = r2(opening + cash);
+        const counted = Number(b.countedCash || 0);
+        const data = { ...sum, shift_id: shift ? shift.id : null, opening_cash: opening, cash_sales: cash, expected_cash: expected, counted_cash: counted,
+          difference: r2(counted - expected), closed_by: user.name, range };
+        const id = db.prepare('INSERT INTO closings(at,shift_id,kind,data) VALUES(?,?,?,?)')
+          .run(nowLocal(), shift ? shift.id : null, shift ? 'shift' : 'day', JSON.stringify(data)).lastInsertRowid;
+        if (shift) {
+          db.prepare("UPDATE shifts SET status='closed', closed_at=?, closing_cash=?, expected_cash=? WHERE id=?")
+            .run(nowLocal(), counted, expected, shift.id);
+        }
+        audit(db, user.id, 'closing', 'closing', id, { expected, counted });
+        return json(res, 200, { closing: { id, data } });
+      }
+
+      // ---------------------------------------------------------------- customers: detail, moves, delete
+      if ((m = p.match(/^\/api\/customers\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const c = db.prepare('SELECT * FROM customers WHERE id=?').get(id);
+        if (!c) return json(res, 404, { error: 'العميل مش موجود' });
+        if (req.method === 'GET') {
+          return json(res, 200, {
+            customer: c,
+            orders: db.prepare("SELECT id,number,type,total,closed_at FROM orders WHERE customer_id=? AND status='paid' ORDER BY id DESC LIMIT 50").all(id),
+            moves: db.prepare('SELECT * FROM customer_moves WHERE customer_id=? ORDER BY id DESC LIMIT 100').all(id),
+          });
+        }
+        if (req.method === 'DELETE') {
+          const used = db.prepare('SELECT COUNT(*) c FROM orders WHERE customer_id=?').get(id).c;
+          if (used) return json(res, 400, { error: 'العميل عليه فواتير — مينفعش يتمسح، اقدر تعدله أو تقفله' });
+          db.prepare('DELETE FROM customer_moves WHERE customer_id=?').run(id);
+          db.prepare('DELETE FROM customers WHERE id=?').run(id);
+          audit(db, user.id, 'customer_delete', 'customer', id, {});
+          return json(res, 200, { ok: true });
+        }
+      }
+      if ((m = p.match(/^\/api\/customers\/(\d+)\/move$/)) && req.method === 'POST') {
+        const id = Number(m[1]);
+        const c = db.prepare('SELECT * FROM customers WHERE id=?').get(id);
+        if (!c) return json(res, 404, { error: 'العميل مش موجود' });
+        const b = await readBody(req);
+        const kind = b.kind === 'credit' ? 'credit' : 'points';
+        const amount = Number(b.amount || 0);
+        if (!amount) return json(res, 400, { error: 'اكتب قيمة' });
+        if (kind === 'points') db.prepare('UPDATE customers SET points=points+? WHERE id=?').run(Math.round(amount), id);
+        else db.prepare('UPDATE customers SET balance=balance+? WHERE id=?').run(r2(amount), id);
+        db.prepare('INSERT INTO customer_moves(customer_id,kind,amount,order_id,reason,user_id,at) VALUES(?,?,?,?,?,?,?)')
+          .run(id, kind, amount, null, b.reason || (kind === 'points' ? 'تعديل نقاط يدوي' : 'تسديد رصيد'), user.id, nowLocal());
+        audit(db, user.id, 'customer_move', 'customer', id, { kind, amount });
+        return json(res, 200, { customer: db.prepare('SELECT * FROM customers WHERE id=?').get(id) });
+      }
+
+      // ---------------------------------------------------------------- delivery: zones + drivers
+      if (p === '/api/zones') {
+        if (req.method === 'GET') return json(res, 200, { zones: db.prepare('SELECT * FROM zones ORDER BY name').all() });
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          if (!b.name) return json(res, 400, { error: 'اسم المنطقة مطلوب' });
+          const id = db.prepare('INSERT INTO zones(name,fee,min_order,minutes,active) VALUES(?,?,?,?,?)')
+            .run(b.name, r2(b.fee || 0), r2(b.min_order || 0), Number(b.minutes || 30), b.active === 0 ? 0 : 1).lastInsertRowid;
+          return json(res, 200, { zone: db.prepare('SELECT * FROM zones WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/zones\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['name', 'fee', 'min_order', 'minutes', 'active']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE zones SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { zone: db.prepare('SELECT * FROM zones WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          const used = db.prepare('SELECT COUNT(*) c FROM orders WHERE zone_id=?').get(id).c;
+          if (used) { db.prepare('UPDATE zones SET active=0 WHERE id=?').run(id); return json(res, 200, { ok: true, archived: true }); }
+          db.prepare('DELETE FROM zones WHERE id=?').run(id);
+          return json(res, 200, { ok: true });
+        }
+      }
+      if (p === '/api/drivers') {
+        if (req.method === 'GET') {
+          return json(res, 200, { drivers: db.prepare(`SELECT d.*, z.name zone_name FROM drivers d LEFT JOIN zones z ON z.id=d.zone_id ORDER BY d.name`).all() });
+        }
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          if (!b.name) return json(res, 400, { error: 'اسم الدرايفر مطلوب' });
+          const id = db.prepare('INSERT INTO drivers(name,phone,zone_id,active,notes) VALUES(?,?,?,?,?)')
+            .run(b.name, b.phone || null, b.zone_id || null, b.active === 0 ? 0 : 1, b.notes || null).lastInsertRowid;
+          return json(res, 200, { driver: db.prepare('SELECT * FROM drivers WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/drivers\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['name', 'phone', 'zone_id', 'active', 'notes']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE drivers SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { driver: db.prepare('SELECT * FROM drivers WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          db.prepare('UPDATE drivers SET active=0 WHERE id=?').run(id);
+          return json(res, 200, { ok: true, archived: true });
+        }
+      }
+      if (p === '/api/delivery' && req.method === 'GET') {
+        // the board: what is out with a driver right now, plus who is free to take it
+        const orders = db.prepare(`SELECT o.id,o.number,o.status,o.total,o.delivery_fee,o.delivery_address,o.created_at,
+            o.zone_id,o.driver_id, z.name zone_name, d.name driver_name, c.name customer_name, c.phone customer_phone
+          FROM orders o LEFT JOIN zones z ON z.id=o.zone_id LEFT JOIN drivers d ON d.id=o.driver_id
+          LEFT JOIN customers c ON c.id=o.customer_id
+          WHERE o.type='delivery' AND o.status IN ('open','held') ORDER BY o.created_at`).all();
+        return json(res, 200, { orders,
+          drivers: db.prepare('SELECT * FROM drivers WHERE active=1 ORDER BY name').all(),
+          zones: db.prepare('SELECT * FROM zones WHERE active=1 ORDER BY name').all() });
+      }
+
+      // ---------------------------------------------------------------- reservations
+      if (p === '/api/reservations') {
+        if (req.method === 'GET') {
+          const day = url.searchParams.get('date') || nowLocal().slice(0, 10);
+          const rows = db.prepare(`SELECT r.*, t.name table_name FROM reservations r LEFT JOIN tables t ON t.id=r.table_id
+            WHERE substr(r.at,1,10)=? ORDER BY r.at`).all(day);
+          return json(res, 200, { date: day, reservations: rows });
+        }
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          if (!b.name) return json(res, 400, { error: 'اسم صاحب الحجز مطلوب' });
+          if (!b.at) return json(res, 400, { error: 'ميعاد الحجز مطلوب' });
+          const id = db.prepare('INSERT INTO reservations(table_id,customer_id,name,phone,at,party,notes) VALUES(?,?,?,?,?,?,?)')
+            .run(b.tableId || null, b.customerId || null, b.name, b.phone || null, b.at, Number(b.party || 2), b.notes || null).lastInsertRowid;
+          audit(db, user.id, 'reservation_create', 'reservation', id, { at: b.at });
+          return json(res, 200, { reservation: db.prepare('SELECT * FROM reservations WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/reservations\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const r = db.prepare('SELECT * FROM reservations WHERE id=?').get(id);
+        if (!r) return json(res, 404, { error: 'الحجز مش موجود' });
+        if (req.method === 'GET') return json(res, 200, { reservation: r });
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['table_id', 'name', 'phone', 'at', 'party', 'notes', 'customer_id']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE reservations SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { reservation: db.prepare('SELECT * FROM reservations WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          db.prepare('DELETE FROM reservations WHERE id=?').run(id);
+          return json(res, 200, { ok: true });
+        }
+      }
+      if ((m = p.match(/^\/api\/reservations\/(\d+)\/status$/)) && req.method === 'POST') {
+        const id = Number(m[1]);
+        const r = db.prepare('SELECT * FROM reservations WHERE id=?').get(id);
+        if (!r) return json(res, 404, { error: 'الحجز مش موجود' });
+        const b = await readBody(req);
+        const status = b.status;
+        if (!['booked', 'seated', 'done', 'cancelled', 'no_show'].includes(status)) return json(res, 400, { error: 'حالة غير معروفة' });
+        db.prepare('UPDATE reservations SET status=? WHERE id=?').run(status, id);
+        // seating holds the table so the floor plan shows it, and closing the booking frees it again
+        if (r.table_id) {
+          if (status === 'seated') db.prepare("UPDATE tables SET status='reserved' WHERE id=? AND status='free'").run(r.table_id);
+          if (['done', 'cancelled', 'no_show'].includes(status)) db.prepare("UPDATE tables SET status='free' WHERE id=? AND status='reserved'").run(r.table_id);
+        }
+        audit(db, user.id, 'reservation_status', 'reservation', id, { status });
+        return json(res, 200, { reservation: db.prepare('SELECT * FROM reservations WHERE id=?').get(id) });
+      }
+
+      // ---------------------------------------------------------------- roles + permissions
+      if (p === '/api/roles' && req.method === 'GET') {
+        // a user counts towards a role through role_id, or through the legacy role name
+        const counts = db.prepare('SELECT role_id, COUNT(*) c FROM users WHERE active=1 AND role_id IS NOT NULL GROUP BY role_id').all();
+        const byName = db.prepare('SELECT role, COUNT(*) c FROM users WHERE active=1 AND role_id IS NULL GROUP BY role').all();
+        return json(res, 200, {
+          perms: PERMS,
+          roles: db.prepare('SELECT * FROM roles ORDER BY builtin DESC, id').all()
+            .map((r) => ({ ...r, perms: JSON.parse(r.perms),
+              users: (counts.find((c) => c.role_id === r.id) || { c: 0 }).c + (byName.find((b) => b.role === r.name) || { c: 0 }).c })),
+        });
+      }
+      if (p === '/api/roles' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'اسم الدور مطلوب' });
+        const perms = (b.perms || []).filter((k) => PERMS[k]);
+        try {
+          const id = db.prepare('INSERT INTO roles(name,perms,builtin) VALUES(?,?,0)').run(b.name, JSON.stringify(perms)).lastInsertRowid;
+          audit(db, user.id, 'role_create', 'role', id, { perms });
+          return json(res, 200, { role: { id, name: b.name, perms, builtin: 0 } });
+        } catch { return json(res, 400, { error: 'فيه دور بالاسم ده' }); }
+      }
+      if ((m = p.match(/^\/api\/roles\/(\d+)$/))) {
+        const id = Number(m[1]);
+        const role = db.prepare('SELECT * FROM roles WHERE id=?').get(id);
+        if (!role) return json(res, 404, { error: 'الدور مش موجود' });
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          if (b.perms) {
+            const perms = b.perms.filter((k) => PERMS[k]);
+            db.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify(perms), id);
+          }
+          if (b.name && !role.builtin) db.prepare('UPDATE roles SET name=? WHERE id=?').run(b.name, id);
+          audit(db, user.id, 'role_update', 'role', id, { perms: b.perms });
+          return json(res, 200, { role: db.prepare('SELECT * FROM roles WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') {
+          if (role.builtin) return json(res, 400, { error: 'الدور الأساسي مينفعش يتمسح' });
+          const used = db.prepare('SELECT COUNT(*) c FROM users WHERE role_id=?').get(id).c;
+          if (used) return json(res, 400, { error: 'فيه موظفين على الدور ده' });
+          db.prepare('DELETE FROM roles WHERE id=?').run(id);
+          return json(res, 200, { ok: true });
+        }
+      }
+      if ((m = p.match(/^\/api\/users\/(\d+)$/)) && req.method === 'PATCH') {
+        const id = Number(m[1]);
+        const b = await readBody(req);
+        if (b.role_id !== undefined) db.prepare('UPDATE users SET role_id=? WHERE id=?').run(b.role_id || null, id);
+        audit(db, user.id, 'user_role', 'user', id, { role_id: b.role_id });
+        return json(res, 200, { ok: true });
+      }
+
+      // ---------------------------------------------------------------- backup
+      if (p === '/api/backup' && req.method === 'POST') {
+        const dir = path.join(opts.dataDir || path.join(process.cwd(), 'data'), 'backups');
+        fs.mkdirSync(dir, { recursive: true });
+        const name = 'smartrescafe-' + nowLocal().replace(/[: ]/g, '-') + '.db';
+        const file = path.join(dir, name);
+        try { db.prepare('VACUUM INTO ?').run(file); }
+        catch { fs.copyFileSync(db.name, file); }
+        const st = fs.statSync(file);
+        audit(db, user.id, 'backup', 'db', null, { file: name });
+        return json(res, 200, { backup: { file: name, bytes: st.size, at: nowLocal() } });
+      }
+      if (p === '/api/backup' && req.method === 'GET') {
+        const dir = path.join(opts.dataDir || path.join(process.cwd(), 'data'), 'backups');
+        const files = fs.existsSync(dir)
+          ? fs.readdirSync(dir).filter((f) => f.endsWith('.db')).map((f) => ({ file: f, bytes: fs.statSync(path.join(dir, f)).size }))
+            .sort((a, b2) => (a.file < b2.file ? 1 : -1)).slice(0, 20)
+          : [];
+        return json(res, 200, { backups: files });
+      }
+
+      // ---------------------------------------------------------------- suppliers + purchases
+      if (p === '/api/suppliers' && req.method === 'GET') {
+        return json(res, 200, { suppliers: db.prepare('SELECT * FROM suppliers ORDER BY name').all() });
+      }
+      if (p === '/api/suppliers' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.name) return json(res, 400, { error: 'اسم المورد مطلوب' });
+        const id = db.prepare('INSERT INTO suppliers(name,phone,notes) VALUES(?,?,?)').run(b.name, b.phone || null, b.notes || null).lastInsertRowid;
+        return json(res, 200, { supplier: db.prepare('SELECT * FROM suppliers WHERE id=?').get(id) });
+      }
+      if ((m = p.match(/^\/api\/suppliers\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const sets = []; const vals = [];
+        for (const f of ['name', 'phone', 'notes']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+        vals.push(Number(m[1]));
+        db.prepare(`UPDATE suppliers SET ${sets.join(',')} WHERE id=?`).run(...vals);
+        return json(res, 200, { supplier: db.prepare('SELECT * FROM suppliers WHERE id=?').get(Number(m[1])) });
+      }
+      if (p === '/api/purchases' && req.method === 'GET') {
+        const rows = db.prepare(`SELECT pu.*, s.name supplier_name FROM purchases pu LEFT JOIN suppliers s ON s.id=pu.supplier_id ORDER BY pu.id DESC LIMIT 40`).all()
+          .map((x) => ({ ...x, lines: db.prepare('SELECT pi.*, st.name FROM purchase_items pi LEFT JOIN stock_items st ON st.id=pi.stock_item_id WHERE pi.purchase_id=?').all(x.id) }));
+        return json(res, 200, { purchases: rows });
+      }
+      if (p === '/api/purchases' && req.method === 'POST') {
+        const b = await readBody(req);
+        const lines = (b.lines || []).filter((l) => l.stock_item_id && Number(l.qty) > 0);
+        if (!lines.length) return json(res, 400, { error: 'ضيف مادة واحدة على الأقل' });
+        const total = r2(lines.reduce((a, l) => a + Number(l.qty) * Number(l.unit_cost || 0), 0));
+        const tx = db.transaction(() => {
+          const id = db.prepare('INSERT INTO purchases(supplier_id,at,total,status,notes,user_id,invoice_no) VALUES(?,?,?,?,?,?,?)')
+            .run(b.supplier_id || null, nowLocal(), total, 'received', b.notes || null, user.id, b.invoice_no || null).lastInsertRowid;
+          for (const l of lines) {
+            db.prepare('INSERT INTO purchase_items(purchase_id,stock_item_id,qty,unit_cost) VALUES(?,?,?,?)')
+              .run(id, Number(l.stock_item_id), Number(l.qty), Number(l.unit_cost || 0));
+            db.prepare('UPDATE stock_items SET qty=qty+?, cost=? WHERE id=?')
+              .run(Number(l.qty), Number(l.unit_cost || 0), Number(l.stock_item_id));
+            db.prepare('INSERT INTO stock_moves(stock_item_id,qty,kind,ref,user_id,at) VALUES(?,?,?,?,?,?)')
+              .run(Number(l.stock_item_id), Number(l.qty), 'purchase', 'purchase:' + id, user.id, nowLocal());
+          }
+          return id;
+        });
+        const id = tx();
+        recalcAllCosts(db);
+        audit(db, user.id, 'purchase_create', 'purchase', id, { total, lines: lines.length });
+        return json(res, 200, { purchase: { id, total }, purchase_id: id });
+      }
+
+      // ---------------------------------------------------------------- item photos
+      if ((m = p.match(/^\/api\/items\/(\d+)\/photo$/)) && req.method === 'POST') {
+        const b = await readBody(req);
+        const itemId = Number(m[1]);
+        const dataUrl = String(b.dataUrl || '');
+        const mm = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+        if (!mm) return json(res, 400, { error: 'الملف مش صورة مدعومة' });
+        const buf = Buffer.from(mm[2], 'base64');
+        if (buf.length > 1.5e6) return json(res, 400, { error: 'الصورة كبيرة — خليها أقل من ١.٥ ميجا' });
+        const ext = mm[1] === 'jpeg' ? 'jpg' : mm[1];
+        const dir = path.join(opts.dataDir || path.join(process.cwd(), 'data'), 'images');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = `item-${itemId}.${ext}`;
+        fs.writeFileSync(path.join(dir, file), buf);
+        db.prepare('UPDATE items SET image=? WHERE id=?').run('/api/images/' + file, itemId);
+        return json(res, 200, { image: '/api/images/' + file });
+      }
+      return json(res, 404, { error: 'مسار غير معروف: ' + p });
+    } catch (e) {
+      return json(res, 500, { error: e.message });
+    }
+  });
+
+  server.on('close', () => {});
+  return server;
+}
+
+module.exports = { createServer, recalc, orderFull, recipeCost, recipeReport, consumeStock, recalcAllCosts, reportSummary, reportItems };

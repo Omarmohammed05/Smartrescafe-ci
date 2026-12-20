@@ -1,0 +1,244 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import WebSocket from 'ws';
+const require = createRequire(import.meta.url);
+const { createServer } = require('../app/server/api.js');
+const { demoData } = require('./demo-data.mjs');
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const OUT = path.join(ROOT, 'shots');
+fs.mkdirSync(OUT, { recursive: true });
+const PORT = 4176, CDP = 9333;
+
+const dbFile = path.join(ROOT, 'data', 'demo2.db');
+for (const f of [dbFile, dbFile + '-wal', dbFile + '-shm']) fs.rmSync(f, { force: true });
+const r = demoData(dbFile);
+const server = createServer({ db: r.db, outDir: path.join(ROOT, 'data', 'print-outs') });
+await new Promise((res) => server.listen(PORT, '127.0.0.1', res));
+const login = await fetch(`http://127.0.0.1:${PORT}/api/login`, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 1, pin: '1234' }),
+}).then((x) => x.json());
+const token = login.token;
+const orderId = r.openOrder;
+
+const chrome = spawn('/usr/bin/google-chrome', [
+  '--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars',
+  `--remote-debugging-port=${CDP}`, '--window-size=1366,768', 'about:blank',
+], { stdio: 'ignore' });
+const sleep = (ms) => new Promise((r2) => setTimeout(r2, ms));
+
+let ws, msgId = 0;
+const pending = new Map();
+async function connect() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const list = await fetch(`http://127.0.0.1:${CDP}/json`).then((x) => x.json());
+      const page = list.find((t) => t.type === 'page');
+      if (page) {
+        ws = new WebSocket(page.webSocketDebuggerUrl, { perMessageDeflate: false, maxPayload: 200 * 1024 * 1024 });
+        await new Promise((res, rej) => { ws.on('open', res); ws.on('error', rej); });
+        ws.on('message', (raw) => {
+          const m = JSON.parse(raw.toString());
+          if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+        });
+        return;
+      }
+    } catch { /* retry */ }
+    await sleep(250);
+  }
+  throw new Error('chrome did not expose a page');
+}
+function send(method, params = {}) {
+  return new Promise((resolve) => {
+    const id = ++msgId;
+    pending.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+}
+async function evaluate(expression) {
+  const res = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+  if (res.result && res.result.exceptionDetails) throw new Error(res.result.exceptionDetails.text + ' :: ' + expression.slice(0, 80));
+  return res.result && res.result.result ? res.result.result.value : undefined;
+}
+async function goto(hash, wait = 1400) {
+  await evaluate(`location.hash=${JSON.stringify(hash)}; 1`);
+  await sleep(wait);
+}
+async function rightClickText(selector, text) {
+  const box = await evaluate(`(() => { const e=[...document.querySelectorAll(${JSON.stringify(selector)})].find(x=>x.textContent.includes(${JSON.stringify(text)})); if(!e) return null; const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+  if (!box) throw new Error('no element with text ' + text);
+  const base = { x: Math.round(box.x), y: Math.round(box.y), button: 'right', buttons: 2, clickCount: 1 };
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
+  await sleep(600);
+}
+async function rightClick(selector, nth = 0) {
+  const box = await evaluate(`(() => { const els=[...document.querySelectorAll(${JSON.stringify(selector)})]; const e=els[${nth}]; if(!e) return null; const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+  if (!box) throw new Error('no element for ' + selector);
+  const base = { x: Math.round(box.x), y: Math.round(box.y), button: 'right', buttons: 2, clickCount: 1 };
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...base });
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...base, buttons: 0 });
+  await sleep(600);
+}
+async function clickMenu(text) {
+  const ok = await evaluate(`(() => { const b=[...document.querySelectorAll('#menu-root .ctx button')].find(x=>x.textContent.includes(${JSON.stringify(text)})); if(!b) return false; b.click(); return true; })()`);
+  await sleep(800);
+  return ok;
+}
+async function shot(name) {
+  const res = await send('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(res.result.data, 'base64'));
+}
+
+await connect();
+await send('Page.enable');
+await send('Runtime.enable');
+await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 2, mobile: false });
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}#/tables` });
+await sleep(2600);
+
+const made = [];
+await shot('10-tables'); made.push('10-tables');
+await rightClick('.ttile.occupied', 0);
+await shot('11-ctx-table'); made.push('11-ctx-table');
+const opened = await clickMenu('تعديل الطاولة');
+await shot('12-edit-table'); made.push('12-edit-table opened=' + opened);
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+await goto('#/menu', 1800);
+await rightClick('[data-entity^="item:"]', 2);
+await shot('13-ctx-item'); made.push('13-ctx-item');
+const openedItem = await clickMenu('تعديل الصنف');
+await shot('14-edit-item'); made.push('14-edit-item opened=' + openedItem);
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+await goto(`#/order/${orderId}`, 2400);
+await rightClick('#rows .row', 0);
+await shot('15-ctx-line'); made.push('15-ctx-line');
+await evaluate(`document.querySelector('#menu-root').innerHTML=''; 1`);
+await evaluate(`(() => { const rows=[...document.querySelectorAll('#rows .row')]; rows[0].click(); rows[1] && rows[1].click(); return rows.length; })()`);
+await shot('16-pos-selected'); made.push('16-pos-selected');
+
+await goto('#/orders', 1800);
+await rightClick('.olist-row', 0);
+await shot('17-ctx-order'); made.push('17-ctx-order');
+await evaluate(`document.querySelector('#menu-root').innerHTML=''; 1`);
+
+await goto('#/tables', 1600);
+await evaluate(`(() => { const b=document.querySelector('[data-act="new-delivery"]'); if(!b) return false; b.click(); return true; })()`);
+await sleep(700);
+await shot('19-delivery'); made.push('19-delivery');
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+await goto('#/staff', 1800);
+await shot('18-staff'); made.push('18-staff');
+
+// stage 3: kitchen, stock, profit, recipe
+await goto('#/kitchen', 2000);
+await shot('20-kitchen'); made.push('20-kitchen');
+await goto('#/buy', 1800);
+await shot('21-stock'); made.push('21-stock');
+await goto('#/profit', 1800);
+await shot('22-profit'); made.push('22-profit');
+await goto('#/menu', 1800);
+await rightClickText('[data-entity^="item:"]', 'لاتيه');
+const rec = await clickMenu('الوصفة والتكلفة');
+await shot('23-recipe'); made.push('23-recipe opened=' + rec);
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+await shot('24-menu-margins'); made.push('24-menu-margins');
+await rightClickText('[data-entity^="item:"]', 'شاورما فراخ');
+const modOpened = await clickMenu('الإضافات');
+await shot('25-modifiers'); made.push('25-modifiers opened=' + modOpened);
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+// stage 4: reports, closing, purchases, photos in the cashier
+await goto('#/reports', 2200);
+await shot('26-reports'); made.push('26-reports');
+await evaluate(`document.querySelector('[data-act="close-day"]').click(); 1`);
+await sleep(700);
+await sleep(600);
+await shot('27-closing'); made.push('27-closing');
+await evaluate(`(() => { const i=document.querySelector('#modal-root [data-f="countedCash"]'); if(i){i.value='980'; i.dispatchEvent(new Event('input'));} return true; })()`);
+await sleep(500);
+await shot('27b-closing-diff'); made.push('27b-closing-diff');
+await evaluate(`document.querySelector('#modal-root #fm-save').click(); 1`);
+await sleep(2400);
+await shot('28-closed'); made.push('28-closed');
+await goto('#/purchases', 1800);
+await evaluate(`(() => { const n=document.querySelector('#pu-no'); if(n) n.value='INV-2026-114';
+  const q=document.querySelector('[data-lq="0"]'); if(q){ q.value='12'; q.dispatchEvent(new Event('change')); } return true; })()`);
+await sleep(500);
+await evaluate(`(() => { const c=document.querySelector('[data-lc="0"]'); if(c){ c.value='14'; c.dispatchEvent(new Event('change')); } return true; })()`);
+await sleep(500);
+await evaluate(`document.querySelector('#pu-add').click(); 1`);
+await sleep(400);
+await evaluate(`(() => { const sel=document.querySelector('[data-li="1"]'); if(sel){ sel.selectedIndex=Math.min(3, sel.options.length-1); sel.dispatchEvent(new Event('change')); } return true; })()`);
+await sleep(500);
+await evaluate(`(() => { const q=document.querySelector('[data-lq="1"]'); if(q){ q.value='5'; q.dispatchEvent(new Event('change')); } return true; })()`);
+await sleep(500);
+await evaluate(`(() => { const c=document.querySelector('[data-lc="1"]'); if(c){ c.value='60'; c.dispatchEvent(new Event('change')); } return true; })()`);
+await sleep(500);
+await shot('29-purchases'); made.push('29-purchases');
+await evaluate(`document.querySelector('#pu-save').click(); 1`);
+await sleep(1600);
+await shot('29b-purchases-saved'); made.push('29b-purchases-saved');
+await goto(`#/order/${orderId}`, 2200);
+await evaluate(`(() => { const b=[...document.querySelectorAll('[data-cat]')].find(x=>x.textContent.includes('مشروبات ساخنة')); if(b) b.click(); return true; })()`);
+await sleep(900);
+await shot('30-pos-photos'); made.push('30-pos-photos');
+
+// ---- phase 1: customers and loyalty, bookings, delivery, roles, settings, points at the till
+await goto('#/customers', 1700);
+await shot('31-customers'); made.push('31-customers');
+await rightClickText('[data-entity^="customer:"]', 'منى');
+await shot('32-ctx-customer'); made.push('32-ctx-customer');
+const stmtOpen = await clickMenu('كشف الحساب');
+await shot('33-customer-statement'); made.push('33-customer-statement opened=' + stmtOpen);
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+await goto('#/reservations', 1700);
+await shot('34-reservations'); made.push('34-reservations');
+
+await goto('#/delivery', 1700);
+await shot('35-delivery'); made.push('35-delivery');
+
+await goto('#/roles', 1700);
+await shot('36-roles'); made.push('36-roles');
+
+await goto('#/settings', 1700);
+await shot('37-settings'); made.push('37-settings');
+
+// points at the till: an order for a customer who has points, payment dialog open with points applied
+const pid = await evaluate(`(async () => {
+  const h = { 'content-type': 'application/json', 'x-token': S.token };
+  const c = (await fetch('/api/customers', { headers: { 'x-token': S.token } }).then((x) => x.json())).customers.find((x) => x.points > 50);
+  const r = await fetch('/api/orders', { method: 'POST', headers: h, body: JSON.stringify({ type: 'takeaway', customerId: c.id }) }).then((x) => x.json());
+  const it = (await fetch('/api/menu', { headers: { 'x-token': S.token } }).then((x) => x.json())).items[0];
+  await fetch('/api/orders/' + r.order.id + '/items', { method: 'POST', headers: h, body: JSON.stringify({ itemId: it.id, qty: 2 }) });
+  return r.order.id;
+})()`);
+await goto('#/order/' + pid, 1900);
+await evaluate(`document.querySelector('[data-act="pay"]').click(); 1`);
+await sleep(1000);
+await evaluate(`(() => { const i = document.querySelector('#pay-points'); if (i) { i.value = '20'; i.dispatchEvent(new Event('input')); } return true; })()`);
+await sleep(500);
+await shot('38-pay-points'); made.push('38-pay-points');
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
+// a role that may not open the reports: the app refuses it and says which permission is missing
+const waiterLogin = await fetch(`http://127.0.0.1:${PORT}/api/login`, {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 4, pin: '4444' }),
+}).then((x) => x.json());
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${waiterLogin.token}#/reports` });
+await sleep(2800);
+await shot('39-role-blocked'); made.push('39-role-blocked');
+await goto('#/tables', 2200);
+await shot('40-waiter-nav'); made.push('40-waiter-nav');
+
+console.log(made.join('\n'));
+ws.close();
+chrome.kill('SIGKILL');
+server.close();
+process.exit(0);

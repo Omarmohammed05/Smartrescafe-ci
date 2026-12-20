@@ -1,0 +1,79 @@
+'use strict';
+// Smart ResCafe desktop shell: one window, the local API on a private port, and the
+// receipt renderer used by the raster print path.
+const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const path = require('node:path');
+const os = require('node:os');
+const fs = require('node:fs');
+const { openDb } = require('./core/db');
+const { seed } = require('./core/seed');
+const { createServer } = require('./server/api');
+
+app.disableHardwareAcceleration();
+const ICON = path.join(__dirname, 'renderer', 'img', 'icon.png');
+let win = null;
+let server = null;
+let baseUrl = '';
+
+function dataDir() {
+  const dir = process.env.SRCF_DATA || path.join(app.getPath('userData'), 'data');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+async function renderPng(html, widthPx) {
+  const off = new BrowserWindow({
+    show: false, width: widthPx, height: 400, webPreferences: { offscreen: true, javascript: false },
+  });
+  try {
+    await off.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    await new Promise((r) => setTimeout(r, 120));
+    const image = await off.webContents.capturePage();
+    return image.toPNG();
+  } finally { off.destroy(); }
+}
+
+async function start() {
+  const dbFile = path.join(dataDir(), 'smartrescafe.db');
+  const db = openDb(dbFile);
+  seed(db);
+  server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs') });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  win = new BrowserWindow({
+    width: 1366, height: 768, minWidth: 1180, minHeight: 700,
+    backgroundColor: '#2B2358', show: false, icon: fs.existsSync(ICON) ? ICON : undefined,
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  });
+  Menu.setApplicationMenu(null);
+  win.loadURL(baseUrl);
+  win.once('ready-to-show', () => win.show());
+  // SRCF_SHOT=/path/to.png makes the packaged shell photograph its own window and quit,
+  // so the desktop build can be verified without a person sitting in front of it.
+  if (process.env.SRCF_SHOT) {
+    let shot = false;
+    const shoot = async () => {
+      if (shot) return; shot = true;
+      try {
+        const img = await win.webContents.capturePage();
+        fs.writeFileSync(process.env.SRCF_SHOT, img.toPNG());
+        console.log('shot written', process.env.SRCF_SHOT, img.getSize());
+      } catch (e) { console.error('shot failed', e.message); }
+      app.quit();
+    };
+    win.webContents.once('did-finish-load', () => { console.log('loaded', baseUrl); setTimeout(shoot, 2500); });
+    setTimeout(shoot, 12000);
+  }
+  win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+  win.on('closed', () => { win = null; });
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  app.whenReady().then(start).catch((e) => { dialog.showErrorBox('Smart ResCafe', e.message); app.quit(); });
+  app.on('window-all-closed', () => { if (server) server.close(); if (process.platform !== 'darwin') app.quit(); });
+  app.on('activate', () => { if (!win && baseUrl) start(); });
+}

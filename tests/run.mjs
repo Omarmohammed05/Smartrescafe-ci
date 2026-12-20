@@ -1,0 +1,623 @@
+// Exercises the running system, not just the code: the HTTP API is started for real and
+// every case goes through it the way the app does.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const { openDb, getSetting } = require('../app/core/db.js');
+const { seed } = require('../app/core/seed.js');
+const license = require('../app/core/license.js');
+const { createServer } = require('../app/server/api.js');
+const receipt = require('../app/core/receipt.js');
+const { EscPos, encodeCp1256 } = require('../app/core/print/escpos.js');
+const { pngToRaster } = require('../app/core/print/png-raster.js');
+const { buildRasterBytes, buildCodepageBytes } = require('../app/core/print/service.js');
+const { PNG } = require('pngjs');
+
+let pass = 0, fail = 0; const failures = [];
+function check(name, cond, detail) {
+  if (cond) { pass++; return; }
+  fail++; failures.push(`${name}${detail ? ' — ' + detail : ''}`);
+}
+function eq(name, got, want) { check(name, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`); }
+function near(name, got, want, tol = 0.011) { check(name, Math.abs(got - want) <= tol, `got ${got} want ${want}`); }
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'srcf-test-'));
+const dbFile = path.join(tmp, 'test.db');
+const db = openDb(dbFile);
+seed(db);
+
+// ------------------------------------------------------------------ 1. seed
+eq('seed: 36 menu items', db.prepare('SELECT COUNT(*) c FROM items').get().c, 36);
+eq('seed: 13 tables', db.prepare('SELECT COUNT(*) c FROM tables').get().c, 13);
+eq('seed: 5 users', db.prepare('SELECT COUNT(*) c FROM users').get().c, 5);
+eq('seed: restaurant name', getSetting(db, 'restaurant_name'), 'Smart ResCafe');
+eq('seed: tax 14%', getSetting(db, 'tax_rate'), 14);
+eq('seed: service 12%', getSetting(db, 'service_rate'), 12);
+eq('seed: three printers', db.prepare('SELECT COUNT(*) c FROM printers').get().c, 3);
+
+// ------------------------------------------------------------------ 2. licensing
+const device = license.deviceCode();
+check('device code format', /^SRCF(-[A-Z2-9]{4}){4}$/.test(device), device);
+const priv = crypto.createPrivateKey(fs.readFileSync(path.join(import.meta.dirname, '..', 'vendor', 'vendor-private.pem'), 'utf8'));
+function issue(payload) {
+  const base = { product: 'smartrescafe', v: 1, customer: 'كافيه الاختبار', plan: 'pro', issued: '2026-12-01', expires: '2027-12-01', lifetime: false, device, devices: [], ...payload };
+  const canonical = license.canonical(base);
+  return JSON.stringify({ ...base, sig: crypto.sign(null, Buffer.from(canonical), priv).toString('base64') });
+}
+const good = issue({});
+eq('licence: valid file verifies', license.verifyLicense(good).ok, true);
+eq('licence: lifetime verifies', license.verifyLicense(issue({ lifetime: true, expires: null })).ok, true);
+eq('licence: other device rejected', license.verifyLicense(issue({ device: 'SRCF-AAAA-BBBB-CCCC-DDDD' })).ok, false);
+eq('licence: expired rejected', license.verifyLicense(issue({ expires: '2020-01-01' })).ok, false);
+const tampered = JSON.parse(good); tampered.customer = 'اسم تاني';
+eq('licence: edited payload rejected', license.verifyLicense(JSON.stringify(tampered)).ok, false);
+eq('licence: not our product rejected', license.verifyLicense(JSON.stringify({ product: 'swiftpos', sig: 'x' })).ok, false);
+eq('licence: garbage rejected', license.verifyLicense('not json').ok, false);
+eq('licence: state starts as trial', license.state(db).mode, 'trial');
+eq('licence: trial allows writing', license.state(db).writeAllowed, true);
+const act = license.activate(db, good);
+eq('licence: activation ok', act.ok, true);
+eq('licence: state licensed', license.state(db).mode, 'licensed');
+eq('licence: customer recorded', license.state(db).customer, 'كافيه الاختبار');
+license.deactivate(db);
+eq('licence: back to trial after deactivate', license.state(db).mode, 'trial');
+
+// trial expiry + clock rollback
+db.prepare("UPDATE license_state SET trial_started_at=datetime('now','-9 days') WHERE id=1").run();
+require('../app/core/db.js').setSetting(db, 'trial_sig', crypto.createHash('sha256').update(`${device}|${db.prepare('SELECT trial_started_at FROM license_state WHERE id=1').get().trial_started_at}`).digest('hex'));
+eq('licence: 9-day-old trial is expired', license.state(db).mode, 'expired');
+eq('licence: expired trial locks writing', license.state(db).writeAllowed, false);
+db.prepare("UPDATE license_state SET trial_started_at=datetime('now'), tamper_flag=0 WHERE id=1").run();
+db.prepare("DELETE FROM settings WHERE key='trial_sig'").run();
+license.state(db);
+db.prepare("UPDATE license_state SET last_seen_at=datetime('now','+3 hours') WHERE id=1").run();
+eq('licence: clock rollback flags tampering', license.state(db).tamper, true);
+db.prepare("UPDATE license_state SET last_seen_at=datetime('now') WHERE id=1").run();
+db.prepare("UPDATE license_state SET tamper_flag=0 WHERE id=1").run();
+license.state(db);
+
+// ------------------------------------------------------------------ 3. printing units
+const enc = encodeCp1256('شاي 15');
+eq('escpos: arabic encoded to cp1256', enc.toString('hex'), 'd4c7ed203135');
+const p = new EscPos({ widthMm: 80 });
+p.init().codePageSelect(22).align('center').bold(1).line('Smart ResCafe').cut();
+const bytes = p.bytes();
+eq('escpos: init command', bytes.slice(0, 2).toString('hex'), '1b40');
+check('escpos: code page 1256 selected', bytes.includes(Buffer.from([0x1b, 0x74, 22])), 'missing ESC t 22');
+check('escpos: cut at end', bytes.slice(-4).toString('hex').startsWith('1d56'), bytes.slice(-4).toString('hex'));
+eq('escpos: 80mm = 48 chars', new EscPos({ widthMm: 80 }).charsPerLine, 48);
+eq('escpos: 58mm = 32 chars', new EscPos({ widthMm: 58 }).charsPerLine, 32);
+
+// raster path: a 96x24 image with a black block becomes cleared bits + GS v 0 header
+const png = new PNG({ width: 96, height: 24 });
+png.data.fill(255);
+for (let y = 0; y < 24; y++) for (let x = 0; x < 32; x++) {
+  const i = (y * 96 + x) * 4; png.data[i] = 0; png.data[i + 1] = 0; png.data[i + 2] = 0;
+}
+const pngBuf = PNG.sync.write(png);
+const raster = pngToRaster(pngBuf);
+eq('raster: width', raster.width, 96);
+eq('raster: bytes per row', raster.bytesPerRow, 12);
+check('raster: black block cleared bit', (raster.bits[0] & 0x80) === 0, 'first bit ' + raster.bits[0]);
+check('raster: white area kept', (raster.bits[11] & 0x01) === 0x01, 'last bit of row ' + raster.bits[11]);
+const ras = await buildRasterBytes({ shop: { name: 'x' }, meta: [], items: [], totals: [], currency: 'ج.م' }, { width_mm: 80 }, async () => pngBuf);
+eq('raster: GS v 0 header', ras.slice(2, 6).toString('hex'), '1d763000');
+eq('raster: height in header', ras.readUInt16LE(8), 24);
+
+// ------------------------------------------------------------------ 4. HTTP end to end
+const server = createServer({ db, outDir: path.join(tmp, 'prints') });
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const base = `http://127.0.0.1:${server.address().port}`;
+async function call(method, p2, body, token) {
+  const res = await fetch(base + p2, {
+    method, headers: { 'content-type': 'application/json', ...(token ? { 'x-token': token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+}
+
+eq('api: health', (await call('GET', '/api/health')).status, 200);
+const usersPub = (await call('GET', '/api/users')).body.users[0];
+eq('api: users listed without hashes', Object.keys(usersPub).filter((k) => /hash|pin|password/i.test(k)), []);
+eq('api: users list carries the role name', usersPub.role_name, 'owner');
+const badLogin = await call('POST', '/api/login', { userId: 1, pin: '0000' });
+eq('api: wrong pin refused', badLogin.status, 401);
+eq('api: wrong pin message', badLogin.body.error, 'الرقم السري غلط');
+const login = await call('POST', '/api/login', { userId: 1, pin: '1234' });
+eq('api: right pin accepted', login.status, 200);
+const tok = login.body.token;
+eq('api: no token refused', (await call('GET', '/api/boot')).status, 401);
+eq('api: bad token refused', (await call('GET', '/api/boot', null, 'nope')).status, 401);
+const boot = await call('GET', '/api/boot', null, tok);
+eq('api: boot returns the cashier', boot.body.user.name, 'عمر');
+eq('api: boot has settings', boot.body.settings.restaurant_name, 'Smart ResCafe');
+
+const tables = await call('GET', '/api/tables', null, tok);
+eq('api: 13 tables listed', tables.body.tables.length, 13);
+eq('api: all tables free at start', tables.body.busy, 0);
+const tableId = tables.body.tables[0].id;
+
+const shift = await call('POST', '/api/shifts/open', { openingCash: 500 }, tok);
+eq('api: shift opens', shift.status, 200);
+eq('api: second shift refused', (await call('POST', '/api/shifts/open', { openingCash: 500 }, tok)).status, 400);
+
+const opened = await call('POST', '/api/orders', { tableId, type: 'dine_in', guests: 4 }, tok);
+eq('api: order opens', opened.status, 200);
+eq('api: first order number', opened.body.order.number, '0001');
+const oid = opened.body.order.id;
+eq('api: table marked occupied', (await call('GET', '/api/tables', null, tok)).body.tables.find((t) => t.id === tableId).status, 'occupied');
+
+const shawarma = db.prepare("SELECT * FROM items WHERE name='شاورما فراخ'").get();
+const tea = db.prepare("SELECT * FROM items WHERE name='شاي'").get();
+let r = await call('POST', `/api/orders/${oid}/items`, { itemId: shawarma.id, qty: 2, modifiers: [{ name: 'جبنة زيادة', price: 10 }] }, tok);
+eq('api: item added with modifier price', r.body.order.items[0].unit_price, 85);
+r = await call('POST', `/api/orders/${oid}/items`, { itemId: tea.id, qty: 3 }, tok);
+eq('api: second line added', r.body.order.items.length, 2);
+near('api: subtotal', r.body.order.subtotal, 170 + 45);
+const lineId = r.body.order.items[1].id;
+r = await call('PATCH', `/api/order-items/${lineId}`, { qty: 1 }, tok);
+near('api: qty change recalculates', r.body.order.subtotal, 185);
+r = await call('DELETE', `/api/order-items/${lineId}`, null, tok);
+near('api: voided line drops out', r.body.order.subtotal, 170);
+const o = r.body.order;
+near('api: service 12%', o.service_total, 20.4);
+near('api: tax 14% on subtotal+service', o.tax_total, 26.66);
+near('api: grand total', o.total, 217.06);
+
+const paid = await call('POST', `/api/orders/${oid}/pay`, { method: 'cash', tendered: 250 }, tok);
+eq('api: payment accepted', paid.status, 200);
+near('api: change returned', paid.body.change, 32.94);
+eq('api: order paid', paid.body.order.status, 'paid');
+eq('api: table freed after payment', (await call('GET', '/api/tables', null, tok)).body.tables.find((t) => t.id === tableId).status, 'free');
+eq('api: paying twice refused', (await call('POST', `/api/orders/${oid}/pay`, { method: 'cash' }, tok)).status, 400);
+
+// kitchen tickets and receipts go through the same pipeline; point both printers at the
+// file transport so the bytes are captured instead of sent to hardware we do not have
+db.prepare("UPDATE printers SET transport='file'").run();
+// kitchen ticket + receipt print on the file printer
+const open2 = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+const oid2 = open2.body.order.id;
+await call('POST', `/api/orders/${oid2}/items`, { itemId: tea.id, qty: 2 }, tok);
+const send = await call('POST', `/api/orders/${oid2}/send`, null, tok);
+eq('api: kitchen send ok', send.status, 200);
+eq('api: kitchen ticket printed', send.body.print.ok, true);
+check('api: kitchen print job recorded', send.body.print.jobId > 0);
+eq('api: items marked sent', send.body.order.items[0].status, 'sent');
+
+const printers = (await call('GET', '/api/printers', null, tok)).body.printers;
+const filePrinter = printers.find((x) => x.transport === 'file');
+const test = await call('POST', `/api/printers/${filePrinter.id}/test`, null, tok);
+eq('api: test print ok', test.status, 200);
+check('api: test print wrote bytes', test.body.bytes > 500, 'bytes ' + test.body.bytes);
+check('api: test print wrote a file', fs.existsSync(test.body.file), test.body.file);
+eq('api: print job listed as printed', (await call('GET', '/api/print-jobs', null, tok)).body.jobs.find((j) => j.id === test.body.jobId).status, 'printed');
+
+// a printer that is not reachable must fail loudly, not silently
+db.prepare("UPDATE printers SET transport='network', host='127.0.0.1', port=1, is_default=1 WHERE id=?").run(printers.find((x) => x.kind === 'receipt').id);
+const failPrint = await call('POST', `/api/orders/${oid2}/print`, null, tok);
+eq('api: unreachable printer fails', failPrint.status, 502);
+check('api: failure carries a reason', /مش قادر|ECONNREFUSED/.test(failPrint.body.error || ''), failPrint.body.error);
+eq('api: failed job recorded', (await call('GET', '/api/print-jobs', null, tok)).body.jobs[0].status, 'failed');
+
+// settings + shift
+eq('api: settings update', (await call('PATCH', '/api/settings', { service_rate: 10 }, tok)).status, 200);
+eq('api: settings persisted', getSetting(db, 'service_rate'), 10);
+await call('PATCH', '/api/settings', { service_rate: 12 }, tok);
+const closed = await call('POST', '/api/shifts/close', { closingCash: 720 }, tok);
+eq('api: shift closes', closed.status, 200);
+near('api: expected cash = opening + cash sales', closed.body.expected, 500 + 217.06);
+
+// read-only guard: an expired licence must block writes but keep reads
+db.prepare("UPDATE license_state SET trial_started_at=datetime('now','-30 days'), license_json=NULL WHERE id=1").run();
+eq('api: expired copy locks writes', (await call('POST', '/api/orders', { type: 'takeaway' }, tok)).status, 423);
+eq('api: expired copy still reads', (await call('GET', '/api/tables', null, tok)).status, 200);
+eq('api: expired copy still prints reports data', (await call('GET', '/api/orders-list', null, tok)).status, 200);
+eq('api: licence can be activated while locked', (await call('POST', '/api/license/activate', { text: good }, tok)).status, 200);
+eq('api: writing works again', (await call('POST', '/api/orders', { type: 'takeaway' }, tok)).status, 200);
+
+// receipt html
+const rHtml = await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`);
+const html = await rHtml.text();
+eq('receipt: html served', rHtml.status, 200);
+check('receipt: has the shop name', html.includes('Smart ResCafe'));
+check('receipt: has the total', html.includes('217.06'), 'total missing');
+check('receipt: rtl', html.includes('dir="rtl"'));
+
+
+// ------------------------------------------------------------------ 5. everything is editable
+const cat = await call('POST', '/api/categories', { name: 'عصائر طازة', color: '#2E9E5B' }, tok);
+eq('edit: category created', cat.status, 200);
+const catId = cat.body.category.id;
+eq('edit: category renamed', (await call('PATCH', '/api/categories/' + catId, { name: 'عصائر فريش' }, tok)).body.category.name, 'عصائر فريش');
+
+const newItem = await call('POST', '/api/items', { name: 'عصير جوافة', category_id: catId, price: 40, cost: 12 }, tok);
+eq('edit: item created', newItem.status, 200);
+const newItemId = newItem.body.item.id;
+eq('edit: item price changed', (await call('PATCH', '/api/items/' + newItemId, { price: 45 }, tok)).body.item.price, 45);
+eq('edit: item appears in the menu', (await call('GET', '/api/menu', null, tok)).body.items.some((i) => i.id === newItemId && i.price === 45), true);
+eq('edit: item hidden', (await call('DELETE', '/api/items/' + newItemId, null, tok)).body.hidden, false);
+eq('edit: sold item is hidden not erased', (await call('DELETE', '/api/items/' + tea.id, null, tok)).body.hidden, true);
+check('edit: sold item still in the database', !!db.prepare('SELECT id FROM items WHERE id=?').get(tea.id));
+db.prepare('UPDATE items SET active=1 WHERE id=?').run(tea.id);
+
+const newTable = await call('POST', '/api/tables', { name: 'طاولة ٢٠', seats: 6, area_id: tables.body.areas[1].id }, tok);
+eq('edit: table created', newTable.status, 200);
+const newTableId = newTable.body.table.id;
+eq('edit: table renamed', (await call('PATCH', '/api/tables/' + newTableId, { name: 'طاولة التراس ٢٠', seats: 8 }, tok)).body.table.seats, 8);
+
+// split / merge / move
+const big = await call('POST', '/api/orders', { tableId: newTableId, type: 'dine_in', guests: 3 }, tok);
+const bigId = big.body.order.id;
+await call('POST', `/api/orders/${bigId}/items`, { itemId: tea.id, qty: 2 }, tok);
+await call('POST', `/api/orders/${bigId}/items`, { itemId: shawarma.id, qty: 1 }, tok);
+const cola = db.prepare("SELECT id FROM items WHERE name='بيبسي'").get().id;
+await call('POST', `/api/orders/${bigId}/items`, { itemId: cola, qty: 3 }, tok);
+const before = (await call('GET', '/api/orders/' + bigId, null, tok)).body.order;
+eq('split: three lines before', before.items.filter((i) => i.status !== 'void').length, 3);
+const splitLine = before.items.find((i) => i.item_id === shawarma.id);
+const sp = await call('POST', `/api/orders/${bigId}/split`, { lineIds: [splitLine.id] }, tok);
+eq('split: accepted', sp.status, 200);
+eq('split: source keeps two lines', sp.body.order.items.filter((i) => i.status !== 'void').length, 2);
+eq('split: new order has one line', sp.body.split.items.length, 1);
+near('split: totals add up', sp.body.order.total + sp.body.split.total, before.total, 0.02);
+eq('split: refusing to split every line', (await call('POST', `/api/orders/${bigId}/split`, { lineIds: sp.body.order.items.map((i) => i.id) }, tok)).status, 400);
+
+const mg = await call('POST', `/api/orders/${sp.body.split.id}/merge`, { intoOrderId: bigId }, tok);
+eq('merge: accepted', mg.status, 200);
+eq('merge: three lines back together', mg.body.order.items.filter((i) => i.status !== 'void').length, 3);
+eq('merge: merged order is void', db.prepare('SELECT status FROM orders WHERE id=?').get(sp.body.split.id).status, 'void');
+
+const targetTable = db.prepare('SELECT id FROM tables WHERE id NOT IN (?) AND active=1 ORDER BY id LIMIT 1').get(newTableId).id;
+const mv = await call('POST', `/api/orders/${bigId}/move`, { tableId: targetTable }, tok);
+eq('move: accepted', mv.status, 200);
+eq('move: order on the new table', mv.body.order.table_id, targetTable);
+eq('move: old table freed', db.prepare('SELECT status FROM tables WHERE id=?').get(newTableId).status, 'free');
+eq('move: new table occupied', db.prepare('SELECT status FROM tables WHERE id=?').get(targetTable).status, 'occupied');
+
+const disc = await call('POST', `/api/orders/${bigId}/discount`, { pct: 10 }, tok);
+eq('discount: accepted', disc.status, 200);
+near('discount: 10% off the subtotal', disc.body.order.discount, Math.round(disc.body.order.subtotal * 10) / 100, 0.02);
+eq('discount: refused above 100%', (await call('POST', `/api/orders/${bigId}/discount`, { pct: 140 }, tok)).status, 400);
+await call('POST', `/api/orders/${bigId}/discount`, { pct: 0, amount: 0 }, tok);
+
+eq('hold: order held', (await call('POST', `/api/orders/${bigId}/hold`, null, tok)).body.order.status, 'held');
+eq('hold: recalled', (await call('POST', `/api/orders/${bigId}/recall`, null, tok)).body.order.status, 'open');
+
+// staff and customers
+const st = await call('POST', '/api/staff', { name: 'ويتر ٢', role: 'waiter', pin: '7788' }, tok);
+eq('staff: created', st.status, 200);
+eq('staff: short pin refused', (await call('POST', '/api/staff', { name: 'ويتر ٣', role: 'waiter', pin: '1' }, tok)).status, 400);
+const stId = st.body.staff.id;
+await call('PATCH', '/api/staff/' + stId, { pin: '9999' }, tok);
+eq('staff: new pin works', (await call('POST', '/api/login', { userId: stId, pin: '9999' })).status, 200);
+eq('staff: old pin dead', (await call('POST', '/api/login', { userId: stId, pin: '7788' })).status, 401);
+eq('staff: deactivated user cannot log in', (await call('PATCH', '/api/staff/' + stId, { active: 0 }, tok)).status, 200);
+eq('staff: deactivated login refused', (await call('POST', '/api/login', { userId: stId, pin: '9999' })).status, 401);
+
+const cu = await call('POST', '/api/customers', { name: 'أحمد', phone: '01011112222' }, tok);
+eq('customer: created', cu.status, 200);
+eq('customer: duplicate phone refused', (await call('POST', '/api/customers', { name: 'تاني', phone: '01011112222' }, tok)).status, 400);
+
+const dlv = await call('POST', '/api/orders', { type: 'delivery', deliveryAddress: '٥ ش الجيش، العجوزة', customerId: cu.body.customer.id }, tok);
+eq('delivery: order opens', dlv.status, 200);
+eq('delivery: type stored', dlv.body.order.type, 'delivery');
+eq('delivery: address stored', dlv.body.order.delivery_address, '٥ ش الجيش، العجوزة');
+eq('delivery: customer attached', dlv.body.order.customer_id, cu.body.customer.id);
+
+eq('printer: deleted softly', (await call('DELETE', '/api/printers/' + filePrinter.id, null, tok)).status, 200);
+eq('printer: gone from the list', (await call('GET', '/api/printers', null, tok)).body.printers.some((x) => x.id === filePrinter.id), false);
+
+
+// ------------------------------------------------------------------ 6. recipes drive cost, stock and profit
+const pizzaId = db.prepare("SELECT id FROM items WHERE name='بيتزا مارجريتا'").get().id;
+const flourId = db.prepare("SELECT id FROM stock_items WHERE name='دقيق'").get().id;
+const cheeseId = db.prepare("SELECT id FROM stock_items WHERE name='جبنة موتزاريلا'").get().id;
+const rep0 = await call('GET', '/api/recipes/' + pizzaId, null, tok);
+eq('recipe: read back', rep0.status, 200);
+check('recipe: has ingredients', rep0.body.lines.length >= 2, 'lines ' + rep0.body.lines.length);
+near('recipe: cost from ingredients', rep0.body.computed_cost, 0.25 * 22 + 0.12 * 180 + 0.08 * 12, 0.05);
+near('recipe: profit = price - cost', rep0.body.profit, 120 - rep0.body.computed_cost, 0.02);
+eq('recipe: portions left is a whole number', Number.isInteger(rep0.body.portions_left), true);
+
+const put = await call('PUT', '/api/recipes/' + pizzaId, { lines: [{ stock_item_id: flourId, qty: 0.3 }, { stock_item_id: cheeseId, qty: 0.1 }] }, tok);
+eq('recipe: saved', put.status, 200);
+near('recipe: cost after edit', put.body.computed_cost, 0.3 * 22 + 0.1 * 180, 0.02);
+near('recipe: item cost follows the recipe', db.prepare('SELECT cost FROM items WHERE id=?').get(pizzaId).cost, 0.3 * 22 + 0.1 * 180, 0.02);
+
+const clear = await call('PUT', '/api/recipes/' + pizzaId, { lines: [] }, tok);
+eq('recipe: cleared', clear.status, 200);
+eq('recipe: no lines left', clear.body.lines.length, 0);
+near('recipe: hand-typed cost kept when the recipe is emptied', db.prepare('SELECT cost FROM items WHERE id=?').get(pizzaId).cost, 0.3 * 22 + 0.1 * 180, 0.02);
+await call('PUT', '/api/recipes/' + pizzaId, { lines: [{ stock_item_id: flourId, qty: 0.25 }, { stock_item_id: cheeseId, qty: 0.12 }] }, tok);
+
+// paying an order consumes the recipe from stock
+const flourBefore = db.prepare('SELECT qty FROM stock_items WHERE id=?').get(flourId).qty;
+const pizzaOrder = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+const poid = pizzaOrder.body.order.id;
+await call('POST', `/api/orders/${poid}/items`, { itemId: pizzaId, qty: 2 }, tok);
+await call('POST', `/api/orders/${poid}/pay`, { method: 'cash', print: false }, tok);
+const flourAfter = db.prepare('SELECT qty FROM stock_items WHERE id=?').get(flourId).qty;
+near('stock: paid order consumed 2 portions of flour', flourBefore - flourAfter, 0.5, 0.001);
+eq('stock: the move is recorded', db.prepare("SELECT COUNT(*) c FROM stock_moves WHERE kind='sale' AND ref=?").get('order:' + poid).c, 2);
+
+const st1 = await call('POST', '/api/stock', { name: 'زيت', unit: 'لتر', qty: 10, min_qty: 3, cost: 60 }, tok);
+eq('stock: item created', st1.status, 200);
+const oilId = st1.body.item.id;
+eq('stock: qty adjusted', (await call('POST', `/api/stock/${oilId}/move`, { qty: -2, kind: 'waste' }, tok)).body.item.qty, 8);
+eq('stock: cost edit accepted', (await call('PATCH', '/api/stock/' + oilId, { cost: 65 }, tok)).body.item.cost, 65);
+eq('stock: used in a recipe cannot be deleted', (await call('DELETE', '/api/stock/' + flourId, null, tok)).status, 400);
+eq('stock: unused can be deleted', (await call('DELETE', '/api/stock/' + oilId, null, tok)).status, 200);
+
+const pf = await call('GET', '/api/profit?days=30', null, tok);
+eq('profit: endpoint answers', pf.status, 200);
+check('profit: pizza shows up', pf.body.items.some((i) => i.item_id === pizzaId), 'pizza missing');
+const pizzaRow = pf.body.items.find((i) => i.item_id === pizzaId);
+check('profit: cost is above zero', pizzaRow.cost > 0, 'cost ' + pizzaRow.cost);
+near('profit: profit = revenue - cost', pizzaRow.profit, pizzaRow.revenue - pizzaRow.cost, 0.02);
+check('profit: totals add up', Math.abs(pf.body.totals.profit - (pf.body.totals.revenue - pf.body.totals.cost)) < 0.05, 'totals off');
+
+// ------------------------------------------------------------------ 7. kitchen board
+const kOrder = await call('POST', '/api/orders', { type: 'dine_in', tableId: tables.body.tables[2].id }, tok);
+const kId = kOrder.body.order.id;
+const kItem = await call('POST', `/api/orders/${kId}/items`, { itemId: pizzaId, qty: 1 }, tok);
+await call('POST', `/api/orders/${kId}/send`, null, tok);
+const board = await call('GET', '/api/kitchen', null, tok);
+const ticket = board.body.tickets.find((t) => t.order_id === kId);
+check('kitchen: the ticket is on the board', !!ticket, 'no ticket');
+eq('kitchen: starts as new', ticket.status, 'sent');
+await call('POST', '/api/kitchen/' + ticket.id, { status: 'preparing' }, tok);
+eq('kitchen: moved to preparing', (await call('GET', '/api/kitchen', null, tok)).body.tickets.find((t) => t.id === ticket.id).status, 'preparing');
+await call('POST', '/api/kitchen/' + ticket.id, { status: 'ready' }, tok);
+eq('kitchen: moved to ready', (await call('GET', '/api/kitchen', null, tok)).body.tickets.find((t) => t.id === ticket.id).status, 'ready');
+await call('POST', '/api/kitchen/' + ticket.id, { status: 'served' }, tok);
+eq('kitchen: served leaves the board', (await call('GET', '/api/kitchen', null, tok)).body.tickets.some((t) => t.id === ticket.id), false);
+eq('kitchen: unknown status refused', (await call('POST', '/api/kitchen/' + ticket.id, { status: 'burned' }, tok)).status, 400);
+
+
+// ------------------------------------------------------------------ 8. modifiers are editable
+const mods0 = await call('GET', `/api/items/${shawarma.id}/modifiers`, null, tok);
+eq('modifiers: read back', mods0.status, 200);
+check('modifiers: the seeded group is there', mods0.body.groups.some((g) => g.name === 'إضافات'), 'no group');
+const g = await call('POST', '/api/modifier-groups', { item_id: tea.id, name: 'سكر', max_select: 2 }, tok);
+eq('modifiers: group created', g.status, 200);
+const gid = g.body.group.id;
+const opt = await call('POST', '/api/modifiers', { group_id: gid, name: 'سكر زيادة', price: 0 }, tok);
+eq('modifiers: option created', opt.status, 200);
+const optId = opt.body.modifier.id;
+eq('modifiers: option price changed', (await call('PATCH', '/api/modifiers/' + optId, { price: 5 }, tok)).body.modifier.price, 5);
+const menuWithMods = await call('GET', '/api/menu', null, tok);
+const teaInMenu = menuWithMods.body.categories.flatMap((c) => c.items).find((i) => i.id === tea.id);
+check('modifiers: cashier sees the new option', teaInMenu.modifiers.some((m2) => m2.options.some((o2) => o2.id === optId)), 'option not in menu');
+const withMod = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+const wmId = withMod.body.order.id;
+const wm = await call('POST', `/api/orders/${wmId}/items`, { itemId: tea.id, qty: 1, modifiers: [{ name: 'سكر زيادة', price: 5 }] }, tok);
+near('modifiers: option price lands on the line', wm.body.order.items[0].unit_price, tea.price + 5, 0.02);
+eq('modifiers: option deleted', (await call('DELETE', '/api/modifiers/' + optId, null, tok)).status, 200);
+eq('modifiers: group deleted', (await call('DELETE', '/api/modifier-groups/' + gid, null, tok)).status, 200);
+eq('modifiers: gone from the item', (await call('GET', `/api/items/${tea.id}/modifiers`, null, tok)).body.groups.length, 0);
+
+
+// ------------------------------------------------------------------ 9. reports, closing, purchases, photos
+const day = new Date();
+const pad2 = (x) => String(x).padStart(2, '0');
+const today = `${day.getFullYear()}-${pad2(day.getMonth() + 1)}-${pad2(day.getDate())}`;
+const sum = await call('GET', `/api/reports/summary?from=${encodeURIComponent(today + ' 00:00:00')}&to=${encodeURIComponent(today + ' 23:59:59')}`, null, tok);
+eq('reports: summary answers', sum.status, 200);
+check('reports: counts the paid invoices', sum.body.orders >= 2, 'orders ' + sum.body.orders);
+const paidTotal = db.prepare("SELECT SUM(total) t FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?").get(today + ' 00:00:00', today + ' 23:59:59').t;
+near('reports: total matches the invoices', sum.body.total, paidTotal, 0.02);
+near('reports: gross - discount + service + tax = total', sum.body.gross - sum.body.discount + sum.body.service + sum.body.tax, sum.body.total, 0.05);
+near('reports: payment methods add up to the total', sum.body.by_method.reduce((a, b) => a + b.amount, 0), sum.body.total, 0.05);
+near('reports: average ticket', sum.body.avg_ticket, sum.body.total / sum.body.orders, 0.02);
+
+const repItems = await call('GET', `/api/reports/items?from=${encodeURIComponent(today + ' 00:00:00')}&to=${encodeURIComponent(today + ' 23:59:59')}`, null, tok);
+check('reports: items listed', repItems.body.items.length > 0, 'no items');
+near('reports: item profit totals', repItems.body.totals.profit, repItems.body.totals.revenue - repItems.body.totals.cost, 0.05);
+
+const hours = await call('GET', '/api/reports/hours?date=' + today, null, tok);
+eq('reports: 24 hours', hours.body.hours.length, 24);
+check('reports: some hour has sales', hours.body.hours.some((h) => h.total > 0), 'all zero');
+
+db.prepare("UPDATE printers SET transport='file', active=1 WHERE kind='report'").run();
+const repPrint = await call('POST', '/api/reports/print', { from: today + ' 00:00:00', to: today + ' 23:59:59' }, tok);
+eq('reports: printed', repPrint.status, 200);
+check('reports: print wrote bytes', repPrint.body.bytes > 400, 'bytes ' + repPrint.body.bytes);
+
+// closing: expected cash = opening + cash taken during the shift
+const sh = await call('POST', '/api/shifts/open', { openingCash: 300 }, tok);
+eq('closing: shift opened', sh.status, 200);
+const co = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+await call('POST', `/api/orders/${co.body.order.id}/items`, { itemId: tea.id, qty: 2 }, tok);
+const cashPaid = await call('POST', `/api/orders/${co.body.order.id}/pay`, { method: 'cash', print: false }, tok);
+const prev = await call('GET', '/api/closings/preview', null, tok);
+eq('closing preview: reachable', prev.status, 200);
+eq('closing preview: knows it is a shift', prev.body.kind, 'shift');
+near('closing preview: expected = opening + cash sales', prev.body.expected_cash, 300 + cashPaid.body.order.total, 0.02);
+eq('closing preview: counts the orders', prev.body.orders >= 1, true);
+const closing = await call('POST', '/api/closings', { countedCash: 400 }, tok);
+eq('closing: saved', closing.status, 200);
+near('closing: expected = opening + cash sales', closing.body.closing.data.expected_cash, 300 + cashPaid.body.order.total, 0.02);
+near('closing: difference = counted - expected', closing.body.closing.data.difference, 400 - closing.body.closing.data.expected_cash, 0.02);
+eq('closing: shift closed by it', db.prepare('SELECT status FROM shifts WHERE id=?').get(sh.body.shift.id).status, 'closed');
+eq('closing: listed', (await call('GET', '/api/closings', null, tok)).body.closings.length > 0, true);
+
+// cash taken before a shift opens must not show up in that shift's drawer
+const pre = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+await call('POST', `/api/orders/${pre.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+await call('POST', `/api/orders/${pre.body.order.id}/pay`, { method: 'cash', print: false }, tok);
+await call('POST', '/api/shifts/open', { openingCash: 100 }, tok);
+const pv2 = await call('GET', '/api/closings/preview', null, tok);
+near('closing preview: cash from before the shift stays out of the drawer', pv2.body.expected_cash, 100, 0.02);
+eq('closing preview: no orders in the fresh shift', pv2.body.orders, 0);
+await call('POST', '/api/closings', { countedCash: 100 }, tok);
+
+// purchases raise stock and set the material price
+const sup = await call('POST', '/api/suppliers', { name: 'مورد الخضار', phone: '01000000001' }, tok);
+eq('purchase: supplier created', sup.status, 200);
+const tomato = db.prepare("SELECT id,qty,cost FROM stock_items WHERE name='طماطم'").get();
+const pur = await call('POST', '/api/purchases', { supplier_id: sup.body.supplier.id, invoice_no: 'INV-9', lines: [{ stock_item_id: tomato.id, qty: 10, unit_cost: 14 }] }, tok);
+eq('purchase: saved', pur.status, 200);
+near('purchase: total', pur.body.purchase.total, 140, 0.02);
+const tomatoAfter = db.prepare('SELECT qty,cost FROM stock_items WHERE id=?').get(tomato.id);
+near('purchase: stock went up', tomatoAfter.qty, tomato.qty + 10, 0.001);
+eq('purchase: unit price updated', tomatoAfter.cost, 14);
+eq('purchase: movement recorded', db.prepare("SELECT COUNT(*) c FROM stock_moves WHERE kind='purchase'").get().c > 0, true);
+eq('purchase: empty invoice refused', (await call('POST', '/api/purchases', { supplier_id: sup.body.supplier.id, lines: [] }, tok)).status, 400);
+
+// item photo
+const png1x1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const ph = await call('POST', `/api/items/${tea.id}/photo`, { dataUrl: png1x1 }, tok);
+eq('photo: uploaded', ph.status, 200);
+check('photo: item points at the image', (db.prepare('SELECT image FROM items WHERE id=?').get(tea.id).image || '').startsWith('/api/images/'), 'no image path');
+const imgRes = await fetch(base + db.prepare('SELECT image FROM items WHERE id=?').get(tea.id).image);
+eq('photo: served back', imgRes.status, 200);
+eq('photo: served as an image', (imgRes.headers.get('content-type') || '').startsWith('image/'), true);
+eq('photo: bad data refused', (await call('POST', `/api/items/${tea.id}/photo`, { dataUrl: 'notanimage' }, tok)).status, 400);
+
+
+// ------------------------------------------------------------------ phase 1: customers, loyalty, delivery, reservations, roles
+const cust = await call('POST', '/api/customers', { name: 'أحمد سمير', phone: '01001112223', address: 'المعادي' }, tok);
+eq('customer: created', cust.status, 200);
+const custId = cust.body.customer.id;
+eq('customer: duplicate phone refused', (await call('POST', '/api/customers', { name: 'تاني', phone: '01001112223' }, tok)).status, 400);
+eq('customer: search by phone', (await call('GET', '/api/customers?q=0100111', null, tok)).body.customers.length, 1);
+eq('customer: search misses cleanly', (await call('GET', '/api/customers?q=لايوجد', null, tok)).body.customers.length, 0);
+
+// points are earned by the bill itself
+const co1 = await call('POST', '/api/orders', { type: 'takeaway', customerId: custId }, tok);
+await call('POST', `/api/orders/${co1.body.order.id}/items`, { itemId: tea.id, qty: 4 }, tok);
+const pay1 = await call('POST', `/api/orders/${co1.body.order.id}/pay`, { method: 'cash', print: false }, tok);
+const earned = Math.floor(pay1.body.order.total / 10);
+const custAfter = (await call('GET', '/api/customers/' + custId, null, tok)).body;
+eq('loyalty: points earned on the bill', custAfter.customer.points, earned);
+eq('loyalty: the movement is recorded', custAfter.moves.filter((m) => m.kind === 'points' && m.order_id === co1.body.order.id).length, 1);
+
+// points spent on the next bill
+const co2 = await call('POST', '/api/orders', { type: 'takeaway', customerId: custId }, tok);
+await call('POST', `/api/orders/${co2.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+const pay2 = await call('POST', `/api/orders/${co2.body.order.id}/pay`, { method: 'cash', print: false, points: 1 }, tok);
+eq('loyalty: paying with points works', pay2.status, 200);
+check('loyalty: the points show as their own payment line', pay2.body.order.payments.some((p) => p.method === 'points'), 'no points line');
+const custAfter2 = (await call('GET', '/api/customers/' + custId, null, tok)).body;
+eq('loyalty: points go down by what was spent and up by what the bill earns',
+  custAfter2.customer.points, custAfter.customer.points - 1 + Math.floor(pay2.body.order.total / 10));
+eq('loyalty: more points than the customer has is refused',
+  (await call('POST', '/api/orders/' + co2.body.order.id + '/pay', { method: 'cash', print: false, points: 99999 }, tok)).status, 400);
+
+// credit goes on the account
+const co3 = await call('POST', '/api/orders', { type: 'takeaway', customerId: custId }, tok);
+await call('POST', `/api/orders/${co3.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+const pay3 = await call('POST', `/api/orders/${co3.body.order.id}/pay`, { method: 'credit', print: false }, tok);
+eq('credit: sale accepted', pay3.status, 200);
+const bal = (await call('GET', '/api/customers/' + custId, null, tok)).body.customer.balance;
+near('credit: the balance carries the bill', bal, pay3.body.order.total, 0.02);
+const freeOrder = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+await call('POST', `/api/orders/${freeOrder.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+eq('credit: refused without a customer',
+  (await call('POST', `/api/orders/${freeOrder.body.order.id}/pay`, { method: 'credit', print: false }, tok)).status, 400);
+await call('POST', `/api/orders/${freeOrder.body.order.id}/pay`, { method: 'cash', print: false }, tok);
+
+const move = await call('POST', `/api/customers/${custId}/move`, { kind: 'credit', amount: -5, reason: 'دفع جزء' }, tok);
+eq('customer: a manual credit movement is accepted', move.status, 200);
+near('customer: the balance moved', move.body.customer.balance, bal - 5, 0.02);
+const stmt = await call('GET', '/api/customers/' + custId, null, tok);
+check('customer: statement lists the bills', stmt.body.orders.length >= 3, 'orders ' + stmt.body.orders.length);
+eq('customer: a customer with bills cannot be deleted', (await call('DELETE', '/api/customers/' + custId, null, tok)).status, 400);
+
+// delivery: zones, fees, drivers
+const zone = await call('POST', '/api/zones', { name: 'المعادي', fee: 20, min_order: 50, minutes: 35 }, tok);
+eq('zone: created', zone.status, 200);
+const zoneId = zone.body.zone.id;
+const drv = await call('POST', '/api/drivers', { name: 'محمود', phone: '01000000000', zone_id: zoneId }, tok);
+eq('driver: created', drv.status, 200);
+const deliv = await call('POST', '/api/orders', { type: 'delivery', zoneId, customerId: custId, deliveryAddress: 'شارع ٩' }, tok);
+await call('POST', `/api/orders/${deliv.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+const delivFull = (await call('GET', '/api/orders/' + deliv.body.order.id, null, tok)).body.order;
+eq('delivery: the zone fee is on the order', delivFull.delivery_fee, 20);
+eq('delivery: the zone name comes back', delivFull.zone_name, 'المعادي');
+const noFee = await call('POST', '/api/orders', { type: 'takeaway' }, tok);
+await call('POST', `/api/orders/${noFee.body.order.id}/items`, { itemId: tea.id, qty: 1 }, tok);
+const noFeeFull = (await call('GET', '/api/orders/' + noFee.body.order.id, null, tok)).body.order;
+near('delivery: the fee is added on top of the total', delivFull.total - noFeeFull.total, 20, 0.02);
+const assigned = await call('PATCH', '/api/orders/' + deliv.body.order.id, { driverId: drv.body.driver.id }, tok);
+eq('delivery: the driver is assigned', assigned.body.order.driver_name, 'محمود');
+const delBoard = (await call('GET', '/api/delivery', null, tok)).body;
+eq('delivery: the board shows the open delivery', delBoard.orders.some((o) => o.id === deliv.body.order.id), true);
+eq('delivery: the board lists the drivers', delBoard.drivers.length >= 1, true);
+const delivReceipt = receipt.buildReceiptModel(db, deliv.body.order.id);
+check('delivery: the receipt prints the delivery line', delivReceipt.totals.some((t) => t.label === 'توصيل'), 'no delivery line');
+check('delivery: the receipt names the driver', delivReceipt.meta.some((m) => m.label === 'درايفر' && m.value.includes('محمود')), 'no driver line');
+const zoneDel = await call('DELETE', '/api/zones/' + zoneId, null, tok);
+eq('zone: a zone used by an order is archived, not erased', zoneDel.body.archived, true);
+const drvDel = await call('DELETE', '/api/drivers/' + drv.body.driver.id, null, tok);
+eq('driver: deleting deactivates instead of erasing', drvDel.status, 200);
+eq('driver: gone from the active list', (await call('GET', '/api/delivery', null, tok)).body.drivers.some((d) => d.id === drv.body.driver.id), false);
+
+// reservations
+const freeTable = db.prepare("SELECT id,name FROM tables WHERE status='free' ORDER BY id LIMIT 1").get();
+const res = await call('POST', '/api/reservations', { name: 'سارة', phone: '01112223344', at: '2026-12-21 21:30:00', party: 4, tableId: freeTable.id }, tok);
+eq('reservation: created', res.status, 200);
+const resId = res.body.reservation.id;
+eq('reservation: no name refused', (await call('POST', '/api/reservations', { at: '2026-12-21 20:00:00' }, tok)).status, 400);
+eq('reservation: listed for its day', (await call('GET', '/api/reservations?date=2026-12-21', null, tok)).body.reservations.length, 1);
+const seat = await call('POST', `/api/reservations/${resId}/status`, { status: 'seated' }, tok);
+eq('reservation: seated', seat.body.reservation.status, 'seated');
+eq('reservation: seating holds the table', db.prepare('SELECT status FROM tables WHERE id=?').get(freeTable.id).status, 'reserved');
+await call('POST', `/api/reservations/${resId}/status`, { status: 'done' }, tok);
+eq('reservation: finishing frees the table', db.prepare('SELECT status FROM tables WHERE id=?').get(freeTable.id).status, 'free');
+eq('reservation: an unknown status is refused', (await call('POST', `/api/reservations/${resId}/status`, { status: 'maybe' }, tok)).status, 400);
+eq('reservation: time can be changed', (await call('PATCH', '/api/reservations/' + resId, { at: '2026-12-21 22:00:00' }, tok)).body.reservation.at, '2026-12-21 22:00:00');
+eq('reservation: deleted', (await call('DELETE', '/api/reservations/' + resId, null, tok)).status, 200);
+
+// roles and permissions
+const roles = (await call('GET', '/api/roles', null, tok)).body;
+eq('roles: five built-in roles', roles.roles.filter((r) => r.builtin).length, 5);
+check('roles: the permission list is exposed', Object.keys(roles.perms).length >= 18, 'perms ' + Object.keys(roles.perms).length);
+check('roles: the owner holds every permission', roles.roles.find((r) => r.name === 'owner').perms.length === Object.keys(roles.perms).length, 'owner perms');
+const custom = await call('POST', '/api/roles', { name: 'مشرف صالة', perms: ['pos', 'tables', 'reservations', 'nonsense'] }, tok);
+eq('roles: a custom role is created', custom.status, 200);
+eq('roles: unknown permission keys are dropped', custom.body.role.perms.length, 3);
+const waiterLogin = await call('POST', '/api/login', { userId: 4, pin: '4444' });
+eq('roles: the waiter logs in', waiterLogin.status, 200);
+const wtok2 = waiterLogin.body.token;
+eq('roles: a waiter cannot read the reports', (await call('GET', '/api/reports/summary', null, wtok2)).status, 403);
+check('roles: the refusal names the missing permission', (await call('GET', '/api/reports/summary', null, wtok2)).body.error.includes('التقارير'), 'message');
+eq('roles: a waiter still sees the menu', (await call('GET', '/api/menu', null, wtok2)).status, 200);
+eq('roles: a waiter still opens an order', (await call('POST', '/api/orders', { type: 'takeaway' }, wtok2)).status, 200);
+eq('roles: a waiter cannot change the settings', (await call('PATCH', '/api/settings', { tax_rate: 5 }, wtok2)).status, 403);
+eq('roles: a waiter cannot activate a licence', (await call('POST', '/api/license/activate', { text: 'x' }, wtok2)).status, 403);
+eq('roles: the owner still reads the licence state', (await call('GET', '/api/license', null, tok)).status, 200);
+await call('PATCH', '/api/users/4', { role_id: custom.body.role.id }, tok);
+eq('roles: a user can be moved to another role', db.prepare('SELECT role_id FROM users WHERE id=4').get().role_id, custom.body.role.id);
+eq('roles: the new role takes effect (reports still blocked)', (await call('GET', '/api/reports/summary', null, wtok2)).status, 403);
+eq('roles: the owner is never locked out', (await call('GET', '/api/reports/summary', null, tok)).status, 200);
+eq('roles: a built-in role cannot be deleted', (await call('DELETE', '/api/roles/' + roles.roles.find((r) => r.name === 'owner').id, null, tok)).status, 400);
+eq('roles: a role with users cannot be deleted', (await call('DELETE', '/api/roles/' + custom.body.role.id, null, tok)).status, 400);
+await call('PATCH', '/api/users/4', { role_id: null }, tok);
+const custom2 = await call('POST', '/api/roles', { name: 'مطبخ مساعد', perms: ['kitchen'] }, tok);
+eq('roles: an unused custom role deletes cleanly', (await call('DELETE', '/api/roles/' + custom2.body.role.id, null, tok)).status, 200);
+
+// backup
+const backup = await call('POST', '/api/backup', null, tok);
+eq('backup: written', backup.status, 200);
+check('backup: the file has content', backup.body.backup.bytes > 1000, 'bytes ' + backup.body.backup.bytes);
+eq('backup: listed', (await call('GET', '/api/backup', null, tok)).body.backups.length >= 1, true);
+
+// settings drive the loyalty rate
+await call('PATCH', '/api/settings', { loyalty_earn_per: 1 }, tok);
+const pointsBefore = (await call('GET', '/api/customers/' + custId, null, tok)).body.customer.points;
+const co4 = await call('POST', '/api/orders', { type: 'takeaway', customerId: custId }, tok);
+await call('POST', `/api/orders/${co4.body.order.id}/items`, { itemId: tea.id, qty: 2 }, tok);
+const pay4 = await call('POST', `/api/orders/${co4.body.order.id}/pay`, { method: 'cash', print: false }, tok);
+const pointsAfter = (await call('GET', '/api/customers/' + custId, null, tok)).body.customer.points;
+near('settings: the earn rate drives the points', pointsAfter - pointsBefore, Math.floor(pay4.body.order.total), 1);
+await call('PATCH', '/api/settings', { loyalty_earn_per: 10 }, tok);
+
+server.close();
+
+// ------------------------------------------------------------------ summary
+console.log(`\n${pass} passed, ${fail} failed`);
+if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); process.exit(1); }
