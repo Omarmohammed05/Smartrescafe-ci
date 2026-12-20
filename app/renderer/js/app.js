@@ -901,6 +901,7 @@ async function screenLicense() {
           <input id="relay-url" value="${esc((rel.relay && rel.relay.url) || '')}" placeholder="https://licences.example.workers.dev" style="direction:ltr"></div>
         <div class="kv"><span>حالة الطلب</span><b>${{ never: 'لسه ما سألناش', pending: 'مستني موافقة', active: 'مفعّل من السيرفر', revoked: 'اتلغى', expired: 'خلص', offline: 'السيرفر مش متاح', disabled: 'مقفول', bad_signature: 'رد غير صالح' }[(rel.relay && rel.relay.status) || 'never'] || (rel.relay && rel.relay.status)}</b></div>
         <div class="kv"><span>آخر محاولة</span><b>${esc(((rel.relay && rel.relay.last_check) || '—').slice(0, 16).replace('T', ' '))}</b></div>
+        <div class="kv"><span>مفتاح البرنامج</span><b style="font-family:ui-monospace,monospace;direction:ltr">${esc(lic.key || '—')}</b></div>
         ${(rel.relay && rel.relay.last_error) ? `<div class="note bad" style="margin-top:6px">${esc(rel.relay.last_error)}</div>` : ''}
         <div style="display:flex;gap:6px;margin-top:10px">
           <button class="btn green" id="relay-save">حفظ العنوان</button>
