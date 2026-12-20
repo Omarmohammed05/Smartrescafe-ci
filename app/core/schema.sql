@@ -213,3 +213,11 @@ CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+
+-- ---- devices that reach the shop from outside through the tunnel ------------------
+-- One row per phone or laptop that paired with a code from the settings screen. The token
+-- is stored hashed; revoking a row cuts that device off on its next request.
+CREATE TABLE IF NOT EXISTS remote_devices (
+  id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT, ip TEXT,
+  created_at TEXT NOT NULL, last_seen TEXT, active INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS remote_devices_active ON remote_devices(active);

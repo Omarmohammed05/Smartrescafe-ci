@@ -26,4 +26,8 @@ server.listen(port, host, () => {
   console.log(`smartrescafe api on http://${host}:${port} db=${dbFile} beacon=${info.port} lan=${info.addresses.join(',')}`);
   // the owner dashboard answers the relay only while it is turned on in the settings screen
   require('../core/dashboard').start(db);
+  // the tunnel belongs to this process: when it ends, the public link ends with it
+  const tunnel = require('../core/tunnel');
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { tunnel.stop(null); process.exit(0); });
+  process.on('exit', () => tunnel.stop(null));
 });

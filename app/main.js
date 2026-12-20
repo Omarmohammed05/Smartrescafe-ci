@@ -10,6 +10,7 @@ const { seed } = require('./core/seed');
 const { createServer } = require('./server/api');
 const relay = require('./core/relay');
 const lan = require('./core/lan');
+const tunnel = require('./core/tunnel');
 
 app.disableHardwareAcceleration();
 const ICON = path.join(__dirname, 'renderer', 'img', 'icon.png');
@@ -97,5 +98,9 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.whenReady().then(start).catch((e) => { dialog.showErrorBox('Smart ResCafe', e.message); app.quit(); });
   app.on('window-all-closed', () => { if (server) server.close(); if (process.platform !== 'darwin') app.quit(); });
+  // the public link exists only while the program is open: quitting kills the tunnel with it
+  app.on('before-quit', () => { tunnel.stop(null); });
+  app.on('will-quit', () => { tunnel.stop(null); });
+  process.on('exit', () => { tunnel.stop(null); });
   app.on('activate', () => { if (!win && baseUrl) start(); });
 }

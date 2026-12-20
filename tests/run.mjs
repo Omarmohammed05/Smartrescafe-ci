@@ -1169,6 +1169,68 @@ if (kitchenUser2) {
 dashRelayServer.close();
 
 
+// ------------------------------------------------------------------ reaching the shop from outside
+// The tunnel itself is Cloudflare's binary; the suite uses a stand-in that prints the same
+// line, so the start/stop/URL handling is exercised without opening anything to the internet.
+const tunnelCore = require('../app/core/tunnel.js');
+const fakeBin = path.join(import.meta.dirname, 'fixtures', 'fake-cloudflared.mjs');
+const fakeSh = path.join(tmp, 'cloudflared');
+fs.writeFileSync(fakeSh, `#!/bin/sh\nexec "${process.execPath}" "${fakeBin}" "$@"\n`);
+fs.chmodSync(fakeSh, 0o755);
+require('../app/core/db.js').setSetting(db, 'tunnel_binary', fakeSh);
+
+eq('tunnel: starts off', (await call('GET', '/api/remote', null, tok)).body.running, false);
+const started = await call('POST', '/api/remote/start', null, tok);
+eq('tunnel: start answers with a running tunnel', started.body.running, true);
+await new Promise((r) => setTimeout(r, 600));
+const tunnelState = (await call('GET', '/api/remote', null, tok)).body;
+check('tunnel: the public link is picked up from the tunnel output', /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(String(tunnelState.url)), String(tunnelState.url));
+
+// a request through the tunnel is refused until the device pairs
+const remoteHeaders = { 'cf-connecting-ip': '203.0.113.9' };
+const unpaired = await fetch(base + '/api/boot', { headers: remoteHeaders });
+eq('tunnel: an unpaired device cannot read the shop', unpaired.status, 428);
+const unpairedPage = await fetch(base + '/', { headers: remoteHeaders, redirect: 'manual' });
+eq('tunnel: an unpaired browser is sent to the pairing page', unpairedPage.status, 302);
+const pairPage = await fetch(base + '/pair', { headers: remoteHeaders });
+check('tunnel: the pairing page asks for the code', (await pairPage.text()).includes('ربط الجهاز بالمحل'), 'no pairing page');
+
+const tunCode = (await call('POST', '/api/remote/code', null, tok)).body.code;
+eq('tunnel: the code is six digits', /^[0-9]{6}$/.test(String(tunCode)), true);
+const wrong = await fetch(base + '/api/pair', { method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ code: '000000', name: 'x' }) });
+eq('tunnel: a wrong code is refused', wrong.status, 400);
+const paired = await fetch(base + '/api/pair', { method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ code: tunCode, name: 'لابتوب عمر' }) });
+eq('tunnel: the right code pairs the device', paired.status, 200);
+const cookie = String(paired.headers.get('set-cookie') || '').split(';')[0];
+check('tunnel: pairing hands back an HttpOnly cookie', /^srcf_remote=[0-9a-f]{48}$/.test(cookie), cookie.slice(0, 24));
+const withCookie = await fetch(base + '/api/boot', { headers: { ...remoteHeaders, cookie } });
+// past the gate, the shop still asks who you are: pairing lets a device in, it does not log it in
+eq('tunnel: a paired device gets through the gate to the normal login', withCookie.status, 401);
+const pairedBoot = await fetch(base + '/api/boot', { headers: { ...remoteHeaders, cookie, 'x-token': tok } });
+eq('tunnel: the paired device with a login opens the shop', pairedBoot.status, 200);
+eq('tunnel: the code is single use', (await fetch(base + '/api/pair', { method: 'POST', headers: { ...remoteHeaders, 'content-type': 'application/json' }, body: JSON.stringify({ code: tunCode, name: 'x' }) })).status, 400);
+const listed = (await call('GET', '/api/remote', null, tok)).body.devices;
+eq('tunnel: the paired device is listed', listed.filter((d) => d.active).length, 1);
+eq('tunnel: it is listed by name', listed[0].name, 'لابتوب عمر');
+
+const cutOff = await call('POST', '/api/remote/revoke', { id: listed[0].id }, tok);
+eq('tunnel: the device is marked cut off', cutOff.body.devices[0].active, 0);
+eq('tunnel: a cut-off device is refused on its next request', (await fetch(base + '/api/boot', { headers: { ...remoteHeaders, cookie } })).status, 428);
+
+const stopped = await call('POST', '/api/remote/stop', null, tok);
+eq('tunnel: stop closes it', stopped.body.running, false);
+eq('tunnel: the link is gone after stop', stopped.body.url, null);
+
+// a role without settings cannot open the shop to the internet
+const kitchenUser3 = db.prepare("SELECT id FROM users WHERE role='kitchen' AND active=1 LIMIT 1").get();
+if (kitchenUser3) {
+  await call('PATCH', '/api/staff/' + kitchenUser3.id, { pin: '9753' }, tok);
+  const kTok = (await call('POST', '/api/login', { userId: kitchenUser3.id, pin: '9753' })).body.token;
+  eq('tunnel: the kitchen cannot read the tunnel state', (await call('GET', '/api/remote', null, kTok)).status, 403);
+  eq('tunnel: the kitchen cannot start a tunnel', (await call('POST', '/api/remote/start', null, kTok)).status, 403);
+}
+eq('tunnel: a local request is not gated', (await call('GET', '/api/boot', null, tok)).status, 200);
+
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });
 

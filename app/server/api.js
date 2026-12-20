@@ -14,6 +14,7 @@ const printService = require('../core/print/service');
 const { recalc } = require('../core/orders');
 const entities = require('../core/entities');
 const dash = require('../core/dashboard');
+const tunnel = require('../core/tunnel');
 
 const VERSION = require('../../package.json').version;
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -42,6 +43,8 @@ function permFor(method, p) {
   if (p.startsWith('/api/entities')) return null;
   if (p.startsWith('/api/audit')) return 'settings';
   if (p.startsWith('/api/dashboard-phone')) return 'settings';
+  if (p.startsWith('/api/remote')) return 'settings';
+  if (p === '/api/pair' || p === '/pair') return null;
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -106,6 +109,40 @@ function auditRow(a, entityName) {
     changes: fields, before: beforeRows, note, details: changes ? null : details,
   };
 }
+
+function cookies(req) {
+  const out = {};
+  for (const part of String(req.headers.cookie || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+// A request that arrived through the Cloudflare tunnel carries Cloudflare's own headers. The
+// shop only answers those when the device paired with a code from the settings screen, and
+// the owner can cut any paired device off from the same screen.
+const PAIR_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>ربط الجهاز</title>
+<style>body{font-family:-apple-system,Tahoma,Arial,sans-serif;background:#F4F5F8;margin:0;padding:34px 18px;color:#111827}
+.card{max-width:380px;margin:0 auto;background:#fff;border-radius:14px;padding:20px;box-shadow:0 1px 3px rgba(16,24,40,.08)}
+h1{font-size:18px;margin:0 0 8px}p{color:#6B7280;font-size:13px;line-height:1.7;margin:0 0 16px}
+input{width:100%;font-size:28px;letter-spacing:10px;text-align:center;padding:12px;border:1px solid #D9DCE6;border-radius:10px;direction:ltr;font-weight:800}
+button{width:100%;margin-top:12px;background:#2E9E5B;color:#fff;border:none;border-radius:10px;padding:13px;font-size:15px;font-weight:800}
+.err{background:#FDECEC;color:#B4242B;border-radius:8px;padding:9px;font-size:12.5px;margin-top:10px}</style>
+<div class="card"><h1>ربط الجهاز بالمحل</h1>
+<p>افتح البرنامج على جهاز الكاشير ← الإعدادات ← الوصول من بره، وهات الكود الستة أرقام.</p>
+<input id="c" inputmode="numeric" maxlength="6" placeholder="000000">
+<button id="go">ربط</button><div id="m"></div></div>
+<script>
+document.getElementById('go').onclick = async () => {
+  const code = document.getElementById('c').value.replace(/\D/g,'');
+  const r = await fetch('/api/pair', { method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({ code, name: navigator.platform || 'جهاز' }) });
+  const d = await r.json().catch(() => ({}));
+  if (d.ok) location.href = '/';
+  else document.getElementById('m').innerHTML = '<div class="err">' + (d.error || 'الكود غلط') + '</div>';
+};
+</script></html>`;
 
 function json(res, code, body) {
   const data = JSON.stringify(body);
@@ -309,6 +346,32 @@ function createServer(opts = {}) {
     const url = new URL(req.url, 'http://localhost');
     const p = url.pathname;
 
+    // ---- reaching the shop from outside: the tunnel link is public, the app is the lock.
+    // This sits before the static files, so even the app's own page and its assets wait for
+    // the device to pair; the pairing page and the pairing call are the only way in.
+    const viaTunnel = Boolean(req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
+    // the pairing page answers on its own too, so it can be opened directly on a device
+    if (p === '/pair' && req.method === 'GET') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      return res.end(PAIR_HTML);
+    }
+    if (viaTunnel) {
+      const paired = tunnel.checkToken(db, cookies(req).srcf_remote || req.headers['x-remote-token']);
+      if (!paired && !(p === '/api/pair' && req.method === 'POST')) {
+        if (p.startsWith('/api/')) return json(res, 428, { error: 'الجهاز ده محتاج كود ربط من البرنامج', pair: true });
+        res.writeHead(302, { location: '/pair' });
+        return res.end();
+      }
+    }
+    if (p === '/api/pair' && req.method === 'POST') {
+      const b = await readBody(req);
+      try {
+        const r = tunnel.pair(db, b.code, b.name, req.headers['cf-connecting-ip'] || '');
+        res.setHeader('set-cookie', `srcf_remote=${r.token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000`);
+        return json(res, 200, { ok: true, id: r.id });
+      } catch (e) { return json(res, e.status || 400, { error: e.message }); }
+    }
+
     if (!p.startsWith('/api/')) return serveStatic(req, res, p);
 
     try {
@@ -327,6 +390,7 @@ function createServer(opts = {}) {
       const lic = license.state(db);
 
       // ---- public routes
+
       if (p === '/api/health' && req.method === 'GET') {
         return json(res, 200, { ok: true, version: VERSION, time: new Date().toISOString() });
       }
@@ -426,6 +490,28 @@ function createServer(opts = {}) {
       }
       if (p === '/api/dashboard-phone/off' && req.method === 'POST') {
         return json(res, 200, dash.off(db, user.id));
+      }
+      if (p === '/api/remote' && req.method === 'GET') {
+        return json(res, 200, tunnel.stateFor(db));
+      }
+      if (p === '/api/remote/start' && req.method === 'POST') {
+        tunnel.start(db, { port: opts.port || server.address().port });
+        audit(db, user.id, 'tunnel_start', 'tunnel', null, {});
+        return json(res, 200, tunnel.stateFor(db));
+      }
+      if (p === '/api/remote/stop' && req.method === 'POST') {
+        tunnel.stop(db, user.id);
+        return json(res, 200, tunnel.stateFor(db));
+      }
+      if (p === '/api/remote/code' && req.method === 'POST') {
+        tunnel.newCode(db, user.id);
+        return json(res, 200, tunnel.stateFor(db));
+      }
+      if (p === '/api/remote/revoke' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.id) return json(res, 400, { error: 'حدد الجهاز' });
+        tunnel.revoke(db, b.id, user.id);
+        return json(res, 200, tunnel.stateFor(db));
       }
       if (p === '/api/dashboard-phone/poll-now' && req.method === 'POST') {
         return json(res, 200, await dash.pollOnce(db));

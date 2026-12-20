@@ -2194,7 +2194,7 @@ async function screenSettings(tab) {
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
-  const tabs = [['profile', 'بيانات المحل'], ['dash', 'لوحة المالك'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const tabs = [['profile', 'بيانات المحل'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
   let body = '';
@@ -2241,6 +2241,36 @@ async function screenSettings(tab) {
           <div style="padding:8px">
             ${phones.length ? phones.map((ph) => `<div class="kv"><span>${esc(ph.name || 'موبايل')}<br><span style="color:#6B7280;font-size:11px">آخر ظهور ${esc(String(ph.last_seen || '').replace('T', ' ').slice(0, 16))}</span></span>
               <button class="btn ghost" data-dash-revoke="${esc(ph.phone_id)}" style="padding:3px 9px;font-size:11px;color:#D8232B">فصل</button></div>`).join('') : '<div class="empty">مفيش موبايلات مربوطة</div>'}
+          </div></div>
+      </div></div>`;
+  } else if (tab === 'remote') {
+    const rm = await api('/remote');
+    const devs = rm.devices || [];
+    body = `<div class="grid2">
+      <div class="panel"><h3>الوصول من بره (نفق Cloudflare)</h3><div style="padding:12px">
+        <div class="note">لما تشغّله، البرنامج بيفتح نفق خارج من الجهاز ده على كلاودفلير وبيديك لينك. الفرع نفسه مش مفتوح على الراوتر ومفيش بيانات بتترفع على أي سيرفر — النفق بيوصّل على نفس البرنامج اللي شغال هنا، واللينك بيتقفل أول ما البرنامج يقفل.</div>
+        <div class="kv"><span>حالة النفق</span><b style="color:${rm.running ? '#2E9E5B' : '#B4242B'}">${rm.running ? 'شغال' : 'مقفول'}</b></div>
+        <div class="kv"><span>البرنامج</span><b class="ltr" style="font-size:11px">${esc(rm.binary || '')}</b></div>
+        ${rm.url ? `<div class="kv"><span>اللينك</span><b class="ltr" style="font-size:11px">${esc(rm.url)}</b></div>` : ''}
+        ${rm.error ? `<div class="note bad">${esc(rm.error)}</div>` : ''}
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          ${rm.running ? '<button class="btn red" data-act="tun-stop">اقفل النفق</button>' : '<button class="btn green" data-act="tun-start">شغّل النفق</button>'}
+          <button class="btn ghost" data-act="tun-code">كود ربط جديد</button>
+        </div>
+        ${!rm.running && rm.last_url ? `<p style="color:#6B7280;font-size:11.5px;margin-top:8px">آخر لينك: <span class="ltr">${esc(rm.last_url)}</span> — اللينك بيتغير كل مرة تشغيل.</p>` : ''}
+      </div></div>
+      <div>
+        <div class="panel" style="margin-bottom:12px"><h3>كود ربط الجهاز</h3><div style="padding:12px;text-align:center">
+          ${rm.code ? `<div style="font-size:34px;font-weight:800;letter-spacing:8px;direction:ltr;color:#1F2430">${esc(rm.code)}</div>
+            <p style="color:#6B7280;font-size:11.5px;margin:6px 0 0">صالح لحد ${esc(String(rm.code_expires).replace('T', ' ').slice(0, 16))} · لجهاز واحد</p>`
+            : '<div class="empty">مفيش كود شغال — اضغط «كود ربط جديد»</div>'}
+          <p style="color:#6B7280;font-size:11px;margin-top:10px">أول ما تفتح اللينك من أي جهاز، هيسألك الكود ده قبل ما يشوف أي حاجة.</p>
+        </div></div>
+        <div class="panel"><h3>الأجهزة المصرح لها <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">${devs.filter((d) => d.active).length}</span></h3>
+          <div style="padding:8px">
+            ${devs.length ? devs.map((d) => `<div class="kv"><span>${esc(d.name || 'جهاز')}${d.active ? '' : ' <span style="color:#B4242B;font-size:10.5px">مقطوع</span>'}
+              <br><span style="color:#6B7280;font-size:11px">آخر دخول ${esc(String(d.last_seen || '').slice(0, 16))}</span></span>
+              ${d.active ? `<button class="btn ghost" data-remote-revoke="${d.id}" style="padding:3px 9px;font-size:11px;color:#D8232B">اقطع</button>` : ''}</div>`).join('') : '<div class="empty">مفيش أجهزة مربوطة</div>'}
           </div></div>
       </div></div>`;
   } else if (tab === 'sub') {
@@ -2310,6 +2340,31 @@ async function screenSettings(tab) {
     toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} ك.ب)`);
     screenSettings('backup');
   };
+  const tStart = document.querySelector('[data-act="tun-start"]');
+  if (tStart) tStart.onclick = async () => {
+    try { await api('/remote/start', { method: 'POST' }); toast('النفق بيقوم… اللينك بيظهر خلال ثواني'); screenSettings('remote'); }
+    catch (e) { toast(e.message, true); }
+  };
+  const tStop = document.querySelector('[data-act="tun-stop"]');
+  if (tStop) tStop.onclick = async () => { await api('/remote/stop', { method: 'POST' }); toast('النفق اتقفل'); screenSettings('remote'); };
+  const tCode = document.querySelector('[data-act="tun-code"]');
+  if (tCode) tCode.onclick = async () => { await api('/remote/code', { method: 'POST' }); toast('كود جديد جاهز'); screenSettings('remote'); };
+  document.querySelectorAll('[data-remote-revoke]').forEach((b) => b.onclick = async () => {
+    if (!confirm('تقطع الجهاز ده؟ مش هيشوف المحل تاني.')) return;
+    await api('/remote/revoke', { method: 'POST', body: { id: Number(b.dataset.remoteRevoke) } });
+    toast('الجهاز اتقطع'); screenSettings('remote');
+  });
+  // the link appears a moment after the tunnel starts, so this tab keeps itself current
+  if (tab === 'remote') {
+    if (S.remoteTimer) clearInterval(S.remoteTimer);
+    S.remoteTimer = setInterval(async () => {
+      if (!location.hash.startsWith('#/settings')) { clearInterval(S.remoteTimer); S.remoteTimer = null; return; }
+      const st = await api('/remote').catch(() => null);
+      if (!st) return;
+      const shown = !!document.querySelector('[data-act="tun-stop"]');
+      if (st.running !== shown) screenSettings('remote');
+    }, 4000);
+  }
   const dc = document.querySelector('[data-act="dash-code"]');
   if (dc) dc.onclick = async () => {
     try { await api('/dashboard-phone/code', { method: 'POST' }); toast('كود جديد جاهز — ادخله على الموبايل'); screenSettings('dash'); }
