@@ -1035,7 +1035,10 @@ await call('PATCH', '/api/calls/' + ccCall.body.call.id, { order_id: ccOrder.bod
 const ccList = await call('GET', '/api/calls', null, tok);
 const ccRow = ccList.body.calls.find((x) => x.id === ccCall.body.call.id);
 eq('call centre: the logged call points at its order', ccRow.order_id, ccOrder.body.order.id);
-const ccToday = await call('GET', '/api/calls?day=' + new Date().toISOString().slice(0, 10), null, tok);
+// the app stores local time, so the day filter is asked for in local time too: a UTC date
+// disagrees with it for two hours every night in Cairo, which is how this caught itself out
+const localDay = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+const ccToday = await call('GET', '/api/calls?day=' + localDay(new Date()), null, tok);
 check('call centre: the day filter keeps today', ccToday.body.calls.some((x) => x.id === ccCall.body.call.id), 'today filter missed');
 // waiters carry the customers permission (they take phone orders), the kitchen does not
 const kitchenLogin = await call('POST', '/api/login', { userId: 5, pin: '5555' });

@@ -290,6 +290,26 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
     } };
   }
 
+  // a customer who has only the order number can look up its stage. Nothing else is returned:
+  // no name, no phone, no items, so a guessed number tells nobody anything about a stranger's
+  // order beyond the stage it is at.
+  m = path.match(/^\/api\/order\/([A-Za-z0-9_-]{8,64})\/find$/);
+  if (m && method === 'GET') {
+    const branch = await store.get('branch_token', m[1]);
+    if (!branch) return { status: 404, body: { error: 'المنيو ده مش متاح' } };
+    const number = String(query.number || '').trim();
+    if (!/^[0-9]{1,8}$/.test(number)) return { status: 400, body: { error: 'رقم الطلب مش صحيح' } };
+    const all = await store.list('order');
+    const row = all.find((r) => r.token === m[1] && String(r.order_number || '') === number);
+    if (!row) return { status: 404, body: { found: false } };
+    return { status: 200, body: {
+      found: true,
+      state: row.acked_at ? 'accepted' : 'pending',
+      progress: row.acked_at ? (row.progress || 'received') : null,
+      updated: row.progress_at || null,
+    } };
+  }
+
   // the shop collects what is waiting for it, authenticated as a paired phone of that shop
   if (path === '/api/order/pull' && method === 'POST') {
     const shop = shopOf ? await shopOf(body, query) : null;

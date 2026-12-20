@@ -107,4 +107,20 @@ export async function relayOrderSuite({ eq, check }) {
   eq('relay: only the shop can push progress', strangerPush.status, 401);
   const strangerPull = await orderRoute({ store, hash, body: {}, path: '/api/order/pull', method: 'POST', query: {}, shopOf: async () => null });
   eq('relay: and only the shop can collect', strangerPull.status, 401);
+
+  // ---- 5. lookup by order number: the stage, and nothing else
+  const byNumber = await route('/api/order/' + branchToken + '/find', 'GET', {}, { number: saved.body.order.number });
+  eq('relay: a customer with only the number finds the order', byNumber.body.found, true);
+  eq('relay: and sees its stage', byNumber.body.progress, 'done');
+  const keys = Object.keys(byNumber.body).sort().join(',');
+  check('relay: the lookup returns the stage only, no items, name or phone',
+    keys === 'found,progress,state,updated', keys);
+  const wrongNumber = await route('/api/order/' + branchToken + '/find', 'GET', {}, { number: '99999999' });
+  eq('relay: a number that is not ours finds nothing', wrongNumber.status, 404);
+  eq('relay: and the answer says only that', JSON.stringify(wrongNumber.body), '{"found":false}');
+  const junkNumber = await route('/api/order/' + branchToken + '/find', 'GET', {}, { number: 'abc' });
+  eq('relay: a number that is not a number is refused', junkNumber.status, 400);
+  await store.put('branch_token', 'otherbranch123456', { branch: 'shop-2', name: 'فرع تاني' });
+  const otherBranch = await route('/api/order/otherbranch123456/find', 'GET', {}, { number: saved.body.order.number });
+  eq('relay: another branch cannot look our order up by number', otherBranch.status, 404);
 }

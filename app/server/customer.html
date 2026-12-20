@@ -68,6 +68,17 @@
              border-radius:10px; padding:10px 12px; font-size:14px; }
   .warnline { color:#a01b1b; font-size:14px; }
   .small { font-size:13px; color:var(--muted); margin-top:18px; }
+  .lookup { padding:12px; }
+  .lookup .row2 { display:flex; gap:8px; }
+  .lookup input { flex:1; border:1px solid var(--line); border-radius:10px; padding:11px 12px;
+                  font-family:inherit; font-size:15px; background:#fff; }
+  .lookup button { border:0; border-radius:10px; padding:11px 16px; background:var(--navy); color:#fff;
+                   font-family:inherit; font-size:15px; font-weight:600; }
+  .hist { margin-top:10px; display:grid; gap:8px; }
+  .hist a { display:flex; justify-content:space-between; background:#fff; border:1px solid var(--line);
+            border-radius:12px; padding:10px 12px; color:var(--ink); text-decoration:none; font-size:14px; }
+  .hist a small { color:var(--muted); }
+  .hist .none { color:var(--muted); font-size:13px; }
 </style>
 </head>
 <body>
@@ -84,6 +95,14 @@
 <div class="cartbar">
   <div class="sum" id="sum">السلة فاضية<small>اختار صنف تبدأ</small></div>
   <button id="go" disabled>الطلب</button>
+</div>
+
+<div class="lookup">
+  <div class="row2">
+    <input id="findnum" inputmode="numeric" placeholder="رقم الطلب" aria-label="رقم الطلب">
+    <button id="findbtn">اعرف حالة الطلب</button>
+  </div>
+  <div id="history"></div>
 </div>
 
 <div class="sheet" id="sheet">
@@ -192,6 +211,7 @@
       if (!r.ok) throw new Error(out.error || 'الطلب مامشيش');
       const refused = (out.refused || []).map((x) => x.reason).join('، ');
       history.replaceState(null, '', location.pathname + '?ref=' + encodeURIComponent(clientRef));
+      remember(out.order ? out.order.number : null, clientRef);
       showTracking(out.order ? out.order.number : null, out.order ? out.order.total : 0, refused, out.state || 'pending');
     } catch (e) {
       fail(e.message);
@@ -223,6 +243,39 @@
       '<p class="small">الصفحة بتحدّث لوحدها. سيبها مفتوحة، أو افتح نفس اللينك بعدين.</p></div>';
   }
 
+  // what this device ordered before. No account, no sign-up: the list lives in the browser,
+  // and each row reopens the same tracking view through its own reference.
+  function historyList() {
+    try { return JSON.parse(localStorage.getItem('srcf_orders') || '[]'); } catch { return []; }
+  }
+  function remember(number, ref) {
+    if (!number) return;
+    const list = historyList().filter((x) => x.ref !== ref);
+    list.unshift({ number: String(number), ref, at: new Date().toISOString() });
+    try { localStorage.setItem('srcf_orders', JSON.stringify(list.slice(0, 10))); } catch { /* private mode */ }
+  }
+  function renderHistory() {
+    const box = document.getElementById('history');
+    if (!box) return;
+    const list = historyList();
+    box.className = 'hist';
+    box.innerHTML = list.length
+      ? list.map((x) => '<a href="?ref=' + encodeURIComponent(x.ref) + '"><span>طلب ' + x.number +
+          '</span><small>' + new Date(x.at).toLocaleDateString('ar-EG') + '</small></a>').join('')
+      : '<div class="none">طلباتك هتظهر هنا بعد أول طلب.</div>';
+  }
+
+  async function findNumber() {
+    const num = (document.getElementById('findnum').value || '').trim();
+    if (!/^[0-9]{1,8}$/.test(num)) return fail('اكتب رقم الطلب زي ما هو في الإيصال');
+    try {
+      const r = await fetch(api + '/find?number=' + encodeURIComponent(num));
+      const out = await r.json();
+      if (!r.ok || !out.found) return fail('مفيش طلب بالرقم ده');
+      showTracking(num, 0, '', out.state, out.progress);
+    } catch { fail('مش قادر أوصل — جرّب تاني'); }
+  }
+
   async function track() {
     try {
       const r = await fetch(api + '/status?client_ref=' + encodeURIComponent(clientRef));
@@ -232,6 +285,9 @@
     } catch { /* offline: keep the last screen */ }
   }
 
+  const findBtn = document.getElementById('findbtn');
+  if (findBtn) findBtn.onclick = findNumber;
+  renderHistory();
   $('go').onclick = openSheet;
   $('cancel').onclick = () => $('sheet').classList.remove('on');
   $('send').onclick = send;
