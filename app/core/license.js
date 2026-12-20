@@ -65,7 +65,10 @@ function canonical(payload) {
 }
 
 function publicKey() {
-  try { return crypto.createPublicKey(fs.readFileSync(PUB_PATH, 'utf8')); } catch { return null; }
+  // A test run mints its own key pair and points SRCF_PUBKEY at its public key, so the
+  // suite runs on a machine that has no vendor private key at all. Production sets nothing.
+  const file = process.env.SRCF_PUBKEY || PUB_PATH;
+  try { return crypto.createPublicKey(fs.readFileSync(file, 'utf8')); } catch { return null; }
 }
 
 function verifyLicense(text, acceptedCodes) {

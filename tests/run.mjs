@@ -41,7 +41,16 @@ eq('seed: three printers', db.prepare('SELECT COUNT(*) c FROM printers').get().c
 // ------------------------------------------------------------------ 2. licensing
 const device = license.deviceCode();
 check('device code format', /^SRCF(-[A-Z2-9]{4}){4}$/.test(device), device);
-const priv = crypto.createPrivateKey(fs.readFileSync(path.join(import.meta.dirname, '..', 'vendor', 'vendor-private.pem'), 'utf8'));
+// The licensing tests carry their own throwaway key pair. The vendor private key is
+// deliberately not in the repo, so the suite must run without it anywhere.
+const testKeys = crypto.generateKeyPairSync('ed25519');
+const testPubPath = path.join(tmp, 'test-vendor-pub.pem');
+fs.writeFileSync(testPubPath, testKeys.publicKey.export({ type: 'spki', format: 'pem' }));
+process.env.SRCF_PUBKEY = testPubPath;
+const priv = testKeys.privateKey;
+const vendorPub = fs.readFileSync(path.join(import.meta.dirname, '..', 'app', 'core', 'vendor-pub.pem'), 'utf8');
+check('licence: the test key is not the vendor key',
+  testKeys.publicKey.export({ type: 'spki', format: 'pem' }).replace(/\s/g, '') !== vendorPub.replace(/\s/g, ''), 'keys match');
 function issue(payload) {
   const base = { product: 'smartrescafe', v: 1, customer: 'كافيه الاختبار', plan: 'pro', issued: '2026-12-01', expires: '2027-12-01', lifetime: false, device, devices: [], ...payload };
   const canonical = license.canonical(base);
