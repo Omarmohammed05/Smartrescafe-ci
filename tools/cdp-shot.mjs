@@ -218,6 +218,27 @@ await shot('36-roles'); made.push('36-roles');
 await goto('#/settings', 1700);
 await shot('37-settings'); made.push('37-settings');
 
+// a shop logo drawn on a canvas, saved through the same endpoint the picker uses
+await evaluate(`(async () => {
+  const c = document.createElement('canvas'); c.width = 160; c.height = 160;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0E2A47'; g.fillRect(0, 0, 160, 160);
+  g.fillStyle = '#F2C230'; g.beginPath(); g.arc(80, 66, 34, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#0E2A47'; g.font = 'bold 34px sans-serif'; g.textAlign = 'center'; g.fillText('RC', 80, 78);
+  g.fillStyle = '#ffffff'; g.font = 'bold 15px sans-serif'; g.fillText('RES CAFE', 80, 132);
+  await fetch('/api/settings', { method: 'PATCH', headers: { 'content-type': 'application/json', 'x-token': S.token },
+    body: JSON.stringify({ logo_data: c.toDataURL('image/png'), restaurant_name: 'كافيه النخلة', restaurant_phone: '0100 555 7788', restaurant_address: 'شارع الجمهورية، المنصورة', profile_done: true }) });
+  await boot(); return true;
+})()`);
+// the settings screen is already on screen, so bounce off it: a hashchange to the same
+// route does not re-render and the shot would show the old name and no logo
+await goto('#/home', 700);
+await goto('#/settings', 1800);
+await shot('45-settings-profile'); made.push('45-settings-profile');
+await evaluate(`(() => { const b = [...document.querySelectorAll('[data-tab]')].find((x) => x.dataset.tab === 'sub'); if (b) b.click(); return true; })()`);
+await sleep(1500);
+await shot('45b-settings-sub'); made.push('45b-settings-sub');
+
 // points at the till: an order for a customer who has points, payment dialog open with points applied
 const pid = await evaluate(`(async () => {
   const h = { 'content-type': 'application/json', 'x-token': S.token };

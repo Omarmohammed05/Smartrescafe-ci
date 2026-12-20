@@ -182,7 +182,9 @@ async function screenLogin() {
       const r = await api('/login', { method: 'POST', body: { userId: sel.id, pin: $('#pin').value } });
       S.token = r.token; S.user = r.user;
       sessionStorage.setItem('srcf_token', r.token);
-      await boot(); go('#/home');
+      await boot();
+      if (!S.boot.settings.profile_done) return screenProfile(true);
+      go('#/home');
     } catch (e) { $('#err').textContent = e.message; }
   };
   $('#go').onclick = submit;
@@ -250,7 +252,7 @@ function shell(contentHtml, activeHref) {
       <button class="btn ghost" data-act="logout" style="padding:5px 10px">خروج</button>
     </div>
     <aside class="sidebar">
-      <div class="shop"><b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span>${esc(S.boot.settings.restaurant_phone || '')}</span></div>
+      <div class="shop">${S.boot.settings.logo_data ? `<img src="${S.boot.settings.logo_data}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;display:block;margin-bottom:6px">` : ''}<b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span>${esc(S.boot.settings.restaurant_phone || '')}</span></div>
       <nav>${sidebarItems().map((i) => `<a href="${i.href}" class="${i.href === activeHref ? 'active' : ''} ${i.soon ? 'locked' : ''}">${i.icon}<span>${i.label}</span>${i.soon ? `<span class="badge">${i.soon}</span>` : ''}</a>`).join('')}</nav>
     </aside>
     <div class="rail">
@@ -1793,40 +1795,209 @@ async function screenRoles() {
   });
 }
 
-// ------------------------------------------------------------------ settings + backup
-async function screenSettings() {
-  const [st, bk] = await Promise.all([api('/settings'), api('/backup')]);
-  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(st.settings[k] == null ? '' : st.settings[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
-  const html = `<div class="strip"><span class="stat">إعدادات المحل</span><div class="spacer"></div>
-    <button class="btn green" data-act="save">حفظ الإعدادات</button>
-    <button class="btn ghost" data-act="backup">${ICON.buy} نسخة احتياطية</button></div>
+// ------------------------------------------------------------------ company profile
+function logoPick(onDone) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = () => {
+    const f = inp.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        // a logo only needs to look right at 64px on a receipt, so keep it small
+        // enough that settings and the backup stay light
+        const max = 256;
+        const sc = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * sc));
+        c.height = Math.max(1, Math.round(img.height * sc));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        onDone(c.toDataURL('image/png'));
+      };
+      img.onerror = () => onDone(rd.result);
+      img.src = rd.result;
+    };
+    rd.readAsDataURL(f);
+  };
+  inp.click();
+}
+
+function logoBox(logo) {
+  return logo
+    ? `<img src="${logo}" alt="لوجو المحل" style="width:96px;height:96px;object-fit:contain;border:1px solid #D9DCE6;border-radius:12px;background:#fff">`
+    : `<div style="width:96px;height:96px;border:1px dashed #C7CBDA;border-radius:12px;display:flex;align-items:center;justify-content:center;background:#F7F8FB">${CUP}</div>`;
+}
+
+function profileFields(s) {
+  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+  return `${f('restaurant_name', 'اسم المحل')}${f('restaurant_phone', 'التليفون')}${f('restaurant_address', 'العنوان')}
+    ${f('tax_number', 'الرقم الضريبي (اختياري)')}${f('currency', 'العملة')}${f('receipt_footer', 'تذييل الفاتورة')}`;
+}
+
+function readProfileForm() {
+  const body = {};
+  document.querySelectorAll('[data-s]').forEach((i) => { body[i.dataset.s] = i.value; });
+  return body;
+}
+
+// First run: the café types its own name, phone, address and logo before it sells anything,
+// so receipts, the sidebar and the reports carry the real name from the first invoice.
+async function screenProfile(firstRun) {
+  const st = await api('/settings');
+  const s = st.settings;
+  const html = `<div class="strip"><span class="stat">${firstRun ? 'أول تشغيل — بيانات المحل' : 'بيانات المحل'}</span><div class="spacer"></div>
+    <button class="btn lime" data-act="save">${firstRun ? 'ابدأ العمل' : 'حفظ'}</button></div>
   <div class="page"><div class="grid2">
-    <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:10px">
-      ${f('restaurant_name', 'اسم المحل')}${f('restaurant_phone', 'التليفون')}${f('restaurant_address', 'العنوان')}${f('currency', 'العملة')}
-      ${f('tax_rate', 'الضريبة %', 'number')}${f('service_rate', 'الخدمة %', 'number')}
+    <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:12px">
+      ${firstRun ? '<p style="margin:0 0 10px;color:#3A4051;font-size:12.5px">اكتب بيانات المحل مرة واحدة. هتظهر على الفاتورة وفي شريط البرنامج، وتقدر تعدّلها في أي وقت من الإعدادات.</p>' : ''}
+      ${profileFields(s)}
     </div></div>
-    <div>
-      <div class="panel" style="margin-bottom:12px"><h3>الولاء والتوصيل</h3><div style="padding:10px">
-        ${f('loyalty_earn_per', 'كل كام جنيه = نقطة', 'number')}${f('loyalty_point_value', 'قيمة النقطة بالجنيه', 'number')}
-        ${f('receipt_footer', 'تذييل الفاتورة')}
-      </div></div>
-      <div class="panel"><h3>النسخ الاحتياطي</h3>
-        ${bk.backups.length ? bk.backups.map((b) => `<div class="kv"><span>${esc(b.file)}</span><b>${(b.bytes / 1024).toFixed(0)} ك.ب</b></div>`).join('') : '<div class="empty">مفيش نسخ لسه</div>'}
+    <div class="panel"><h3>لوجو المحل</h3><div style="padding:12px">
+      <div style="display:flex;gap:14px;align-items:center">
+        <div id="logo-box">${logoBox(s.logo_data || '')}</div>
+        <div>
+          <button class="btn ghost" data-act="logo">اختار صورة</button>
+          ${s.logo_data ? '<button class="btn ghost" data-act="logo-clear" style="margin-top:6px">شيل اللوجو</button>' : ''}
+          <p style="color:#6B7280;font-size:11.5px;margin:8px 0 0">PNG أو JPG. بيتصغّر لوحده ويظهر في أول الفاتورة.</p>
+        </div>
       </div>
-    </div>
+      <div class="form-row" style="margin-top:14px"><label>يظهر في الفاتورة</label>
+        <select data-s2="receipt_show_logo">
+          <option value="1" ${s.receipt_show_logo ? 'selected' : ''}>أيوه</option>
+          <option value="0" ${s.receipt_show_logo ? '' : 'selected'}>لأ</option>
+        </select></div>
+    </div></div>
   </div></div>`;
-  mountShell(html, '#/settings');
+  mountShell(html, firstRun ? null : '#/settings');
+  document.querySelector('[data-act="logo"]').onclick = () => logoPick(async (dataUrl) => {
+    await api('/settings', { method: 'PATCH', body: { logo_data: dataUrl } });
+    await boot();
+    toast('اللوجو اتحفظ');
+    screenProfile(firstRun);
+  });
+  const clr = document.querySelector('[data-act="logo-clear"]');
+  if (clr) clr.onclick = async () => {
+    await api('/settings', { method: 'PATCH', body: { logo_data: '' } });
+    await boot();
+    screenProfile(firstRun);
+  };
   document.querySelector('[data-act="save"]').onclick = async () => {
-    const body = {};
-    document.querySelectorAll('[data-s]').forEach((i) => { const v = i.value; body[i.dataset.s] = /rate|per|value/.test(i.dataset.s) ? Number(v) : v; });
+    const body = readProfileForm();
+    const sel = document.querySelector('[data-s2="receipt_show_logo"]');
+    if (sel) body.receipt_show_logo = sel.value === '1';
+    if (!body.restaurant_name || !body.restaurant_name.trim()) return toast('اسم المحل مطلوب', true);
+    body.profile_done = true;
     await api('/settings', { method: 'PATCH', body });
+    await boot();
+    toast(firstRun ? 'المحل اتظبط. يلا نبدأ.' : 'البيانات اتحفظت');
+    go('#/home');
+  };
+}
+
+// ------------------------------------------------------------------ settings + subscription + backup
+async function screenSettings(tab) {
+  tab = tab || 'profile';
+  const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
+  const s = st.settings;
+  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+  const tabs = [['profile', 'بيانات المحل'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
+  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
+  let body = '';
+  if (tab === 'profile') {
+    body = `<div class="grid2">
+      <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:12px">${profileFields(s)}</div></div>
+      <div>
+        <div class="panel" style="margin-bottom:12px"><h3>اللوجو</h3><div style="padding:12px">
+          <div style="display:flex;gap:14px;align-items:center">
+            <div id="logo-box">${logoBox(s.logo_data || '')}</div>
+            <div><button class="btn ghost" data-act="logo">تغيير اللوجو</button>
+              ${s.logo_data ? '<button class="btn ghost" data-act="logo-clear" style="margin-top:6px">شيل اللوجو</button>' : ''}
+              <p style="color:#6B7280;font-size:11.5px;margin:8px 0 0">يظهر في أول الفاتورة وفي شريط البرنامج.</p></div>
+          </div></div></div>
+        <div class="panel"><h3>الولاء والضريبة</h3><div style="padding:12px">
+          ${f('tax_rate', 'الضريبة %', 'number')}${f('service_rate', 'الخدمة %', 'number')}
+          ${f('loyalty_earn_per', 'كل كام جنيه = نقطة', 'number')}${f('loyalty_point_value', 'قيمة النقطة بالجنيه', 'number')}
+        </div></div>
+      </div></div>`;
+  } else if (tab === 'sub') {
+    body = `<div class="grid2">
+      <div class="panel"><h3>الاشتراك</h3><div style="padding:12px">
+        <div class="kv"><span>الحالة</span><b>${stateAr[lic.mode] || lic.mode}</b></div>
+        <div class="kv"><span>العميل</span><b>${esc(lic.customer || '—')}</b></div>
+        <div class="kv"><span>الخطة</span><b>${esc(lic.plan || '—')}</b></div>
+        <div class="kv"><span>ينتهي</span><b>${lic.lifetime ? 'مدى الحياة' : esc(lic.expiresAt || '—')}</b></div>
+        <div class="kv"><span>أيام متبقية</span><b>${lic.daysLeft == null ? '—' : lic.daysLeft}</b></div>
+        <div class="kv"><span>الكتابة</span><b style="color:${lic.writeAllowed ? '#2E9E5B' : '#D8232B'}">${lic.writeAllowed ? 'مسموحة' : 'مقفولة'}</b></div>
+        <div class="kv"><span>مفتاح البرنامج</span><b style="font-family:ui-monospace,monospace;direction:ltr">${esc(lic.key || '—')}</b></div>
+        <div style="padding:6px 0"><div class="note ${lic.writeAllowed ? '' : 'bad'}">${
+          lic.mode === 'licensed' ? 'الاشتراك شغال والبرنامج بيفتح عادي.'
+          : 'البرنامج بيفتح والتقارير والنسخ الاحتياطي شغالين، بس البيع مقفول لحد التفعيل.'}</div></div>
+        <button class="btn ghost" data-act="lic-screen" style="margin-top:8px">شاشة الترخيص الكاملة</button>
+      </div></div>
+      <div class="panel"><h3>تفعيل الاشتراك</h3><div style="padding:12px">
+        <p style="margin:0 0 6px;font-weight:700;font-size:12px">كود الجهاز</p>
+        <div class="device">${esc(lic.deviceCode)}</div>
+        <p style="color:#6B7280;font-size:12px;margin:8px 0 10px">ابعت الكود للمطوّر، وبعدها الصق ملف الترخيص هنا.</p>
+        <textarea id="lic" rows="5" style="width:100%;padding:9px;border:1px solid #D9DCE6;border-radius:6px;font-family:ui-monospace,monospace;direction:ltr;font-size:11px" placeholder='{ "product": "smartrescafe", ... }'></textarea>
+        <div style="display:flex;gap:6px;margin-top:8px"><button class="btn green" data-act="activate">تفعيل</button></div>
+        <div id="lic-msg" style="margin-top:8px"></div>
+      </div></div></div>`;
+  } else {
+    body = `<div class="grid2">
+      <div class="panel"><h3>النسخ الاحتياطي</h3>
+        <div style="padding:10px 0">${bk.backups.length ? bk.backups.map((b) => `<div class="kv"><span>${esc(b.file)}</span><b>${(b.bytes / 1024).toFixed(0)} ك.ب</b></div>`).join('') : '<div class="empty">مفيش نسخ لسه</div>'}</div>
+        <div style="padding:10px"><button class="btn green" data-act="backup">${ICON.buy} خد نسخة دلوقتي</button></div>
+      </div>
+      <div class="panel"><h3>بيانات المحل في النسخة</h3><div style="padding:12px">
+        <div class="kv"><span>اسم المحل</span><b>${esc(s.restaurant_name || '—')}</b></div>
+        <div class="kv"><span>التليفون</span><b>${esc(s.restaurant_phone || '—')}</b></div>
+        <div class="kv"><span>العنوان</span><b>${esc(s.restaurant_address || '—')}</b></div>
+        <div class="kv"><span>اللوجو</span><b>${s.logo_data ? 'متسجل' : 'مفيش'}</b></div>
+        <div class="kv"><span>آخر نسخة</span><b>${bk.backups[0] ? esc(bk.backups[0].file) : '—'}</b></div>
+      </div></div></div>`;
+  }
+  const html = `<div class="strip"><span class="stat">إعدادات المحل</span><div class="spacer"></div>
+    ${tab === 'profile' ? '<button class="btn lime" data-act="save">حفظ الإعدادات</button>' : ''}
+    ${tab === 'backup' ? `<button class="btn ghost" data-act="backup">${ICON.buy} نسخة احتياطية</button>` : ''}</div>
+  <div class="page">${bar}${body}</div>`;
+  mountShell(html, '#/settings');
+  document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => screenSettings(b.dataset.tab));
+  const save = document.querySelector('[data-act="save"]');
+  if (save) save.onclick = async () => {
+    const b2 = readProfileForm();
+    document.querySelectorAll('[data-s]').forEach((i) => { if (/rate|per|value/.test(i.dataset.s)) b2[i.dataset.s] = Number(i.value); });
+    await api('/settings', { method: 'PATCH', body: b2 });
     await boot();
     toast('الإعدادات اتحفظت');
   };
-  document.querySelector('[data-act="backup"]').onclick = async () => {
+  const lg = document.querySelector('[data-act="logo"]');
+  if (lg) lg.onclick = () => logoPick(async (dataUrl) => {
+    await api('/settings', { method: 'PATCH', body: { logo_data: dataUrl } });
+    await boot(); toast('اللوجو اتحفظ'); screenSettings('profile');
+  });
+  const lc = document.querySelector('[data-act="logo-clear"]');
+  if (lc) lc.onclick = async () => {
+    await api('/settings', { method: 'PATCH', body: { logo_data: '' } });
+    await boot(); screenSettings('profile');
+  };
+  const bkBtn = document.querySelector('[data-act="backup"]');
+  if (bkBtn) bkBtn.onclick = async () => {
     const r = await api('/backup', { method: 'POST' });
     toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} ك.ب)`);
-    screenSettings();
+    screenSettings('backup');
+  };
+  const ls = document.querySelector('[data-act="lic-screen"]');
+  if (ls) ls.onclick = () => go('#/license');
+  const act = document.querySelector('[data-act="activate"]');
+  if (act) act.onclick = async () => {
+    try {
+      const r = await api('/license/activate', { method: 'POST', body: { text: $('#lic').value } });
+      $('#lic-msg').innerHTML = `<div class="note">تم التفعيل. العميل: ${esc(r.license.customer || '—')}</div>`;
+      await boot();
+      setTimeout(() => screenSettings('sub'), 800);
+    } catch (e) { $('#lic-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
   };
 }
 
@@ -2119,7 +2290,11 @@ window.addEventListener('keydown', (e) => {
   if (urlToken) { S.token = urlToken; sessionStorage.setItem('srcf_token', urlToken); }
   else S.token = sessionStorage.getItem('srcf_token');
   if (S.token) {
-    try { await boot(); return go(location.hash || '#/home'); } catch { S.token = null; sessionStorage.removeItem('srcf_token'); }
+    try {
+      await boot();
+      if (!S.boot.settings.profile_done) return screenProfile(true);
+      return go(location.hash || '#/home');
+    } catch { S.token = null; sessionStorage.removeItem('srcf_token'); }
   }
   screenLogin();
 })();

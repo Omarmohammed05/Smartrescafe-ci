@@ -38,6 +38,7 @@ function buildReceiptModel(db, orderId, opts = {}) {
       taxNumber: getSetting(db, 'receipt_show_tax_number', false) ? getSetting(db, 'tax_number', '') : '',
       footer: getSetting(db, 'receipt_footer', ''),
       showLogo: getSetting(db, 'receipt_show_logo', true),
+      logo: getSetting(db, 'logo_data', ''),
     },
     meta: [
       { label: 'فاتورة', value: '#' + (order.number || order.id) },
@@ -130,7 +131,7 @@ function toHtml(model, opts = {}) {
   .foot{text-align:center;font-size:${widthMm === 58 ? 12 : 14}px;margin-top:8px}
   .uuid{text-align:center;font-size:10px;direction:ltr;letter-spacing:.4px}
 </style></head><body>
-  ${model.shop.showLogo ? `<div class="logo"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>` : ''}
+  ${model.shop.showLogo && model.shop.logo ? `<div class="logo" style="background:none"><img src="${model.shop.logo}" alt="" style="width:64px;height:64px;object-fit:contain"></div>` : model.shop.showLogo ? `<div class="logo"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>` : ''}
   <h1>${esc(model.shop.name)}</h1>
   ${model.shop.address ? `<p class="sub">${esc(model.shop.address)}</p>` : ''}
   ${model.shop.phone ? `<p class="sub">${esc(model.shop.phone)}</p>` : ''}

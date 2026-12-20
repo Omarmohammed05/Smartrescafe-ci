@@ -948,6 +948,23 @@ eq('item: a minimum quantity is stored', itMin.body.item.min_qty, 5);
 eq('item: the minimum can be edited', (await call('PATCH', '/api/items/' + itMin.body.item.id, { min_qty: 8 }, tok)).body.item.min_qty, 8);
 
 
+
+// ------------------------------------------------------------------ company profile, logo, subscription
+await call('PATCH', '/api/settings', { logo_data: 'data:image/png;base64,iVBORw0KGgo=', profile_done: true, restaurant_name: 'كافيه النخلة', restaurant_phone: '0100 000 0000', restaurant_address: 'شارع الجمهورية' }, tok);
+const stP = (await call('GET', '/api/settings', null, tok)).body.settings;
+eq('profile: the shop name is stored', stP.restaurant_name, 'كافيه النخلة');
+eq('profile: the logo is stored', String(stP.logo_data).startsWith('data:image/png'), true);
+eq('profile: the first-run flag is stored', stP.profile_done, true);
+const rModel = receipt.buildReceiptModel(db, oid);
+eq('receipt: the shop logo reaches the receipt model', rModel.shop.logo.startsWith('data:image/png'), true);
+const rHtml2 = await (await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`)).text();
+check('receipt: the logo is printed as an image', rHtml2.includes('src="data:image/png'), 'logo img missing');
+check('receipt: the shop name comes from the profile', rHtml2.includes('كافيه النخلة'), 'name missing');
+// a profile with no name is refused by the screen, so the API keeps the old name when asked for nothing
+await call('PATCH', '/api/settings', { restaurant_name: 'Smart ResCafe', logo_data: '' }, tok);
+eq('profile: the logo can be removed again', (await call('GET', '/api/settings', null, tok)).body.settings.logo_data, '');
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 
