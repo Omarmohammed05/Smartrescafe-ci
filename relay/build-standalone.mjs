@@ -19,6 +19,7 @@ const coreBody = core
   .replace(/^'use strict';\n/, '')
   .replace(/^\/\/.*$/gm, '')
   .replace(/^export const /gm, 'const ')
+  .replace(/^export async function /gm, 'async function ')
   .replace(/^export function /gm, 'function ')
   .replace(/\n{3,}/g, '\n\n')
   .trim();

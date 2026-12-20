@@ -59,6 +59,15 @@
   .err { background:#fdecec; color:#a01b1b; border:1px solid #f5c2c2; padding:10px 12px;
          border-radius:10px; font-size:14px; margin:10px 12px; display:none; }
   .err.on { display:block; }
+  .steps { display:grid; gap:10px; max-width:320px; margin:22px auto 0; text-align:start; }
+  .step { display:flex; align-items:center; gap:10px; color:var(--muted); font-size:15px; }
+  .step .dot { width:14px; height:14px; border-radius:50%; border:2px solid var(--line); background:#fff; flex:0 0 auto; }
+  .step.on { color:var(--ink); font-weight:600; }
+  .step.on .dot { border-color:var(--ok); background:var(--ok); }
+  .pending { color:#8a6d00 !important; background:#fff8e3; border:1px solid #f0dc9d;
+             border-radius:10px; padding:10px 12px; font-size:14px; }
+  .warnline { color:#a01b1b; font-size:14px; }
+  .small { font-size:13px; color:var(--muted); margin-top:18px; }
 </style>
 </head>
 <body>
@@ -99,7 +108,8 @@
   const cart = new Map();      // itemId -> qty
   let menu = { items: [], categories: [], currency: '' };
   let cat = null;
-  const clientRef = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const storedRef = new URLSearchParams(location.search).get('ref');
+  const clientRef = storedRef || ('c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8));
 
   const $ = (id) => document.getElementById(id);
   const money = (n) => (Math.round(n * 100) / 100).toFixed(2) + ' ' + (menu.currency || '');
@@ -181,14 +191,45 @@
       const out = await r.json();
       if (!r.ok) throw new Error(out.error || 'الطلب مامشيش');
       const refused = (out.refused || []).map((x) => x.reason).join('، ');
-      document.body.innerHTML = '<div class="done"><div class="tick">✅</div>' +
-        '<h2>طلبك وصل المحل</h2><p>رقم الطلب ' + (out.order ? out.order.number : '') +
-        (out.order ? '<br>' + money(out.order.total) : '') +
-        (refused ? '<br><br>الأصناف دي كانت خلصت: ' + refused : '') + '</p></div>';
+      history.replaceState(null, '', location.pathname + '?ref=' + encodeURIComponent(clientRef));
+      showTracking(out.order ? out.order.number : null, out.order ? out.order.total : 0, refused, out.state || 'pending');
     } catch (e) {
       fail(e.message);
       btn.disabled = false;
     }
+  }
+
+  const STEPS = [
+    { key: 'received', ar: 'وصل للمحل' },
+    { key: 'preparing', ar: 'بيتجهّز' },
+    { key: 'ready', ar: 'جاهز' },
+    { key: 'on_the_way', ar: 'في الطريق' },
+    { key: 'done', ar: 'خلص' },
+  ];
+
+  function showTracking(number, total, refused, state, progress) {
+    const at = STEPS.findIndex((s) => s.key === (progress || 'received'));
+    const rows = STEPS.map((s, i) => {
+      const on = i <= at && state === 'accepted';
+      return '<div class="step' + (on ? ' on' : '') + '"><span class="dot"></span>' + s.ar + '</div>';
+    }).join('');
+    const head = state === 'accepted'
+      ? '<h2>طلبك وصل المحل</h2><p>رقم الطلب ' + (number || '') + (total ? '<br>' + money(total) : '') + '</p>'
+      : '<h2>طلبك اتبعت</h2><p class="pending">مستني تأكيد المحل — أول ما المحل يستلمه هيظهر هنا على طول.<br>' +
+        'الطلب مش متأكد لحد ما المحل يأكده.</p>';
+    document.body.innerHTML = '<div class="done">' + head +
+      (refused ? '<p class="warnline">الأصناف دي كانت خلصت: ' + refused + '</p>' : '') +
+      '<div class="steps">' + rows + '</div>' +
+      '<p class="small">الصفحة بتحدّث لوحدها. سيبها مفتوحة، أو افتح نفس اللينك بعدين.</p></div>';
+  }
+
+  async function track() {
+    try {
+      const r = await fetch(api + '/status?client_ref=' + encodeURIComponent(clientRef));
+      if (!r.ok) return;
+      const st = await r.json();
+      showTracking(st.order_number, 0, '', st.state, st.progress);
+    } catch { /* offline: keep the last screen */ }
   }
 
   $('go').onclick = openSheet;
@@ -199,6 +240,7 @@
     if (m.error) return fail(m.error);
     menu = m;
     $('shop').textContent = m.shop || 'المنيو';
+    if (storedRef) { track(); setInterval(track, 5000); return; }
     render();
   }).catch(() => fail('مش قادر أحمّل المنيو — جرّب تحدّث الصفحة'));
 })();

@@ -313,11 +313,15 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
     const id = ref ? await store.get('order_ref', 'ref:' + m[1] + ':' + ref) : null;
     const row = id ? await store.get('order', id) : null;
     if (!row) return { status: 404, body: { state: 'unknown' } };
-    return { status: 200, body: { state: row.acked_at ? 'accepted' : 'pending', order_number: row.order_number || null, at: row.at } };
+    return { status: 200, body: {
+      state: row.acked_at ? 'accepted' : 'pending',
+      progress: row.acked_at ? (row.progress || 'received') : null,
+      order_number: row.order_number || null, at: row.at, updated: row.progress_at || null,
+    } };
   }
 
   // the shop collects what is waiting for it, authenticated as a paired phone of that shop
-  if (path === '/api/order/pull' && method === 'GET') {
+  if (path === '/api/order/pull' && method === 'POST') {
     const shop = shopOf ? await shopOf(body, query) : null;
     if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
     const all = await store.list('order');
@@ -347,6 +351,26 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
       acked += 1;
     }
     return { status: 200, body: { ok: true, acked } };
+  }
+
+  // the shop pushes the order's real state as it moves, so the customer tracks the order the
+  // shop is actually working on, not a parallel state of its own
+  if (path === '/api/order/state' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+    const ok = ['received', 'preparing', 'ready', 'on_the_way', 'done'];
+    let updated = 0;
+    for (const it of items) {
+      const row = await store.get('order', String(it.id || ''));
+      if (!row) continue;
+      const progress = ok.includes(it.progress) ? it.progress : row.progress;
+      const next = { ...row, progress, progress_at: iso };
+      if (it.order_number) next.order_number = String(it.order_number).slice(0, 40);
+      if (progress !== row.progress || next.order_number !== row.order_number) updated += 1;
+      await store.put('order', row.id, next);
+    }
+    return { status: 200, body: { ok: true, updated } };
   }
 
   return { status: 404, body: { error: 'مش موجود' } };

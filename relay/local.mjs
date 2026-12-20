@@ -4,7 +4,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, dashRoute } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, dashRoute, orderRoute } from './core.mjs';
 
 export function createRelay({ privateKey, adminToken = 'admin', now = () => new Date() } = {}) {
   const rows = new Map();
@@ -64,6 +64,22 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
       row.expires = renewed.expires;
       const payload = buildPayload(row);
       return { status: 200, body: { status: 'active', licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime, key: keyName() } };
+    }
+
+    if (path.startsWith('/api/order/')) {
+      const qs = path.includes('?') ? path.slice(path.indexOf('?') + 1) : '';
+      const clean = path.split('?')[0];
+      const query = Object.fromEntries(new URLSearchParams(qs));
+      return orderRoute({
+        store, hash, body: body || {}, path: clean, method, query,
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hash(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+      });
     }
 
     if (path.startsWith('/api/dash/')) {

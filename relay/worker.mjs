@@ -9,7 +9,7 @@
 //   ADMIN_TOKEN          the password for /admin
 // Binding:
 //   DB  D1 database with relay/schema.sql applied
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT, dashRoute } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT, dashRoute, orderRoute } from './core.mjs';
 
 const json = (body, code = 200) =>
   new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -184,9 +184,26 @@ export default {
         await env.DB.prepare('DELETE FROM devices WHERE product=? AND device=?').bind(PRODUCT, String(b.device || '').toUpperCase()).run();
         return json({ ok: true });
       }
-      return json({ error: 'مسار غير معروف' }, 404);
+      }
+
+    // ---- customer orders: the menu's own token sends them, the shop's paired credentials collect them
+    if (p.startsWith('/api/order/')) {
+      const store = d1Store(env.DB);
+      const out = await orderRoute({
+        store, hash: hashToken, body: await readJson(req), path: p, method: req.method,
+        query: Object.fromEntries(url.searchParams),
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+      });
+      return json(out.body, out.status);
     }
 
+    return json({ error: 'مسار غير معروف' }, 404);
     return json({ error: 'مسار غير معروف' }, 404);
   },
 };

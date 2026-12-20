@@ -47,7 +47,7 @@ export async function relayOrderSuite({ eq, check }) {
   check('relay: pending carries no order number', status1.body.order_number === null, String(status1.body.order_number));
 
   // ---- 2. the shop comes back, collects, saves — and the acknowledgement is lost
-  const pulled = await route('/api/order/pull', 'GET');
+  const pulled = await route('/api/order/pull', 'POST', { device: 'shop-1', secret: 'x' });
   eq('relay: the shop pulls what is waiting', pulled.body.orders.length, 1);
   const relayed = pulled.body.orders[0];
   eq('relay: the pulled order is the one that was sent', relayed.payload.client_ref, 'ref-offline-1');
@@ -57,7 +57,7 @@ export async function relayOrderSuite({ eq, check }) {
   const firstId = saved.body.order.id;
   eq('relay: exactly one order row after saving', db.prepare('SELECT COUNT(*) c FROM orders').get().c, 1);
 
-  const pulledAgain = await route('/api/order/pull', 'GET');
+  const pulledAgain = await route('/api/order/pull', 'POST', { device: 'shop-1', secret: 'x' });
   eq('relay: an unacknowledged order is delivered again', pulledAgain.body.orders.length, 1);
   const savedAgain = online.submitOrder(db, { client_ref: 'ref-offline-1', lines: pulledAgain.body.orders[0].payload.lines, type: 'pickup' });
   eq('relay: the second save returns the same order', savedAgain.body.order.id, firstId);
@@ -70,7 +70,7 @@ export async function relayOrderSuite({ eq, check }) {
   const status2 = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
   eq('relay: the customer page now shows accepted', status2.body.state, 'accepted');
   eq('relay: and the shop order number', status2.body.order_number, saved.body.order.number);
-  const pulledAfter = await route('/api/order/pull', 'GET');
+  const pulledAfter = await route('/api/order/pull', 'POST', { device: 'shop-1', secret: 'x' });
   eq('relay: an acknowledged order is not delivered again', pulledAfter.body.orders.length, 0);
 
   // ---- 3. the edges
@@ -80,9 +80,31 @@ export async function relayOrderSuite({ eq, check }) {
   eq('relay: an empty order is refused', empty.status, 400);
   const wrongBranch = await route('/api/order/nosuchtoken1234', 'POST', { client_ref: 'y', lines: [{ itemId: item.id, qty: 1 }] });
   eq('relay: a wrong branch token is refused', wrongBranch.status, 404);
-  const noShop = await orderRoute({ store, hash, body: {}, path: '/api/order/pull', method: 'GET', query: {}, shopOf: async () => null });
+  const noShop = await orderRoute({ store, hash, body: {}, path: '/api/order/pull', method: 'POST', query: {}, shopOf: async () => null });
   eq('relay: pulling without a paired shop is refused', noShop.status, 401);
   const repeatSend = await route('/api/order/' + branchToken, 'POST', { client_ref: 'ref-offline-1', lines: [{ itemId: item.id, qty: 2 }] });
   eq('relay: sending the same reference again does not make a second order', repeatSend.body.id, relayed.id);
   eq('relay: and it reports the state it already has', repeatSend.body.state, 'accepted');
+
+  // ---- 4. tracking: the customer follows the shop's real state, not a separate one
+  const beforeProgress = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
+  eq('relay: an accepted order starts as received', beforeProgress.body.progress, 'received');
+  const push1 = await route('/api/order/state', 'POST', { device: 'shop-1', secret: 'x', items: [{ id: relayed.id, progress: 'preparing' }] });
+  eq('relay: the shop can push progress', push1.body.updated, 1);
+  const mid = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
+  eq('relay: the customer sees it being prepared', mid.body.progress, 'preparing');
+  await route('/api/order/state', 'POST', { device: 'shop-1', secret: 'x', items: [{ id: relayed.id, progress: 'ready' }] });
+  const ready = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
+  eq('relay: then ready', ready.body.progress, 'ready');
+  await route('/api/order/state', 'POST', { device: 'shop-1', secret: 'x', items: [{ id: relayed.id, progress: 'done' }] });
+  const done = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
+  eq('relay: then done', done.body.progress, 'done');
+  eq('relay: the order number stays with it', done.body.order_number, saved.body.order.number);
+  await route('/api/order/state', 'POST', { device: 'shop-1', secret: 'x', items: [{ id: relayed.id, progress: 'teleported' }] });
+  const afterBad = await route('/api/order/' + branchToken + '/status', 'GET', {}, { client_ref: 'ref-offline-1' });
+  eq('relay: an unknown progress value never reaches the customer', afterBad.body.progress, 'done');
+  const strangerPush = await orderRoute({ store, hash, body: { items: [{ id: relayed.id, progress: 'received' }] }, path: '/api/order/state', method: 'POST', query: {}, shopOf: async () => null });
+  eq('relay: only the shop can push progress', strangerPush.status, 401);
+  const strangerPull = await orderRoute({ store, hash, body: {}, path: '/api/order/pull', method: 'POST', query: {}, shopOf: async () => null });
+  eq('relay: and only the shop can collect', strangerPull.status, 401);
 }

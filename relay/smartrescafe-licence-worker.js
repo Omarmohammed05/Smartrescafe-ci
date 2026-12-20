@@ -118,7 +118,7 @@ function randomToken(bytes) {
   return [...arr].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET' }) {
+async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET' }) {
   const iso = now.toISOString();
   const fail = (status, error) => ({ status, body: { error } });
 
@@ -221,6 +221,129 @@ export async function dashRoute({ store, hash, now = new Date(), body = {}, path
   }
 
   return fail(404, 'مسار غير معروف');
+}
+
+const ORDER_TTL_DAYS = 3;
+
+function cleanOrder(body = {}) {
+  const clientRef = String(body.client_ref || '').slice(0, 80);
+  const lines = Array.isArray(body.lines) ? body.lines : [];
+  const clean = [];
+  for (const l of lines.slice(0, 60)) {
+    const itemId = Number(l.itemId);
+    const qty = Math.min(99, Math.max(0, Number(l.qty) || 0));
+    if (!Number.isFinite(itemId) || itemId <= 0 || !qty) continue;
+    clean.push({ itemId, qty, note: String(l.note || '').slice(0, 200) });
+  }
+  if (!clean.length) return { error: 'مفيش أصناف في الطلب' };
+  if (!clientRef) return { error: 'الطلب مش متعرّف' };
+  return {
+    order: {
+      client_ref: clientRef,
+      branch: String(body.branch || '').slice(0, 40),
+      type: ['pickup', 'delivery', 'takeaway'].includes(body.type) ? body.type : 'pickup',
+      note: String(body.note || '').slice(0, 300),
+      phone: String(body.phone || '').slice(0, 30),
+      lines: clean,
+    },
+  };
+}
+
+async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null }) {
+  const iso = now.toISOString();
+
+  // the customer's phone sends the order; the branch token is the only credential it has
+  let m = path.match(/^\/api\/order\/([A-Za-z0-9_-]{8,64})$/);
+  if (m && method === 'POST') {
+    const branch = await store.get('branch_token', m[1]);
+    if (!branch) return { status: 404, body: { error: 'المنيو ده مش متاح' } };
+    const c = cleanOrder(body);
+    if (c.error) return { status: 400, body: { error: c.error } };
+    const refKey = 'ref:' + m[1] + ':' + c.order.client_ref;
+    const seen = await store.get('order_ref', refKey);
+    if (seen) {
+      const row = await store.get('order', seen);
+      return { status: 200, body: { ok: true, id: seen, state: row && row.acked_at ? 'accepted' : 'pending', repeat: true } };
+    }
+    const id = (await hash(m[1] + c.order.client_ref + iso)).slice(0, 24);
+    await store.put('order', id, {
+      id, branch: branch.branch, token: m[1], payload: c.order, at: iso,
+      acked_at: null, attempts: 0, order_number: null,
+    });
+    await store.put('order_ref', refKey, id);
+    return { status: 200, body: { ok: true, id, state: 'pending' } };
+  }
+
+  // the customer's page asks what happened to it
+  m = path.match(/^\/api\/order\/([A-Za-z0-9_-]{8,64})\/status$/);
+  if (m && method === 'GET') {
+    const branch = await store.get('branch_token', m[1]);
+    if (!branch) return { status: 404, body: { error: 'المنيو ده مش متاح' } };
+    const ref = String(query.client_ref || '').slice(0, 80);
+    const id = ref ? await store.get('order_ref', 'ref:' + m[1] + ':' + ref) : null;
+    const row = id ? await store.get('order', id) : null;
+    if (!row) return { status: 404, body: { state: 'unknown' } };
+    return { status: 200, body: {
+      state: row.acked_at ? 'accepted' : 'pending',
+      progress: row.acked_at ? (row.progress || 'received') : null,
+      order_number: row.order_number || null, at: row.at, updated: row.progress_at || null,
+    } };
+  }
+
+  // the shop collects what is waiting for it, authenticated as a paired phone of that shop
+  if (path === '/api/order/pull' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const all = await store.list('order');
+    const mine = all
+      .filter((r) => !r.acked_at && (!shop.device || !r.branch || r.branch === shop.device))
+      .sort((a, b) => (a.at < b.at ? -1 : 1))
+      .slice(0, 50)
+      .map((r) => ({ id: r.id, payload: r.payload, at: r.at, attempts: r.attempts || 0 }));
+    for (const r of mine) {
+      const row = await store.get('order', r.id);
+      if (row) await store.put('order', r.id, { ...row, attempts: (row.attempts || 0) + 1, last_pull: iso });
+    }
+    return { status: 200, body: { orders: mine } };
+  }
+
+  // and says it saved them. Only then does the customer see "accepted".
+  if (path === '/api/order/ack' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const ids = Array.isArray(body.ids) ? body.ids.slice(0, 50) : [];
+    const numbers = body.numbers && typeof body.numbers === 'object' ? body.numbers : {};
+    let acked = 0;
+    for (const id of ids) {
+      const row = await store.get('order', String(id));
+      if (!row) continue;
+      if (!row.acked_at) await store.put('order', row.id, { ...row, acked_at: iso, order_number: numbers[row.id] || null });
+      acked += 1;
+    }
+    return { status: 200, body: { ok: true, acked } };
+  }
+
+  // the shop pushes the order's real state as it moves, so the customer tracks the order the
+  // shop is actually working on, not a parallel state of its own
+  if (path === '/api/order/state' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
+    const ok = ['received', 'preparing', 'ready', 'on_the_way', 'done'];
+    let updated = 0;
+    for (const it of items) {
+      const row = await store.get('order', String(it.id || ''));
+      if (!row) continue;
+      const progress = ok.includes(it.progress) ? it.progress : row.progress;
+      const next = { ...row, progress, progress_at: iso };
+      if (it.order_number) next.order_number = String(it.order_number).slice(0, 40);
+      if (progress !== row.progress || next.order_number !== row.order_number) updated += 1;
+      await store.put('order', row.id, next);
+    }
+    return { status: 200, body: { ok: true, updated } };
+  }
+
+  return { status: 404, body: { error: 'مش موجود' } };
 }
 
 // ---------------------------------------------------------------- phone dashboard page
@@ -412,9 +535,26 @@ export default {
         await env.DB.prepare('DELETE FROM devices WHERE product=? AND device=?').bind(PRODUCT, String(b.device || '').toUpperCase()).run();
         return json({ ok: true });
       }
-      return json({ error: 'مسار غير معروف' }, 404);
+      }
+
+    // ---- customer orders: the menu's own token sends them, the shop's paired credentials collect them
+    if (p.startsWith('/api/order/')) {
+      const store = d1Store(env.DB);
+      const out = await orderRoute({
+        store, hash: hashToken, body: await readJson(req), path: p, method: req.method,
+        query: Object.fromEntries(url.searchParams),
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+      });
+      return json(out.body, out.status);
     }
 
+    return json({ error: 'مسار غير معروف' }, 404);
     return json({ error: 'مسار غير معروف' }, 404);
   },
 };
