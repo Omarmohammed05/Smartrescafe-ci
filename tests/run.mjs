@@ -965,6 +965,30 @@ await call('PATCH', '/api/settings', { restaurant_name: 'Smart ResCafe', logo_da
 eq('profile: the logo can be removed again', (await call('GET', '/api/settings', null, tok)).body.settings.logo_data, '');
 
 
+
+// ------------------------------------------------------------------ invoice search
+const invAll = await call('GET', '/api/invoices', null, tok);
+check('invoices: paid invoices come back', invAll.body.count > 0, 'no invoices');
+eq('invoices: the total adds the rows', invAll.body.total, Number(invAll.body.invoices.reduce((a, v) => a + Number(v.total), 0).toFixed(2)));
+const someInv = invAll.body.invoices[0];
+const byNumber = await call('GET', '/api/invoices?q=' + encodeURIComponent(someInv.number), null, tok);
+check('invoices: found by number', byNumber.body.invoices.some((v) => v.id === someInv.id), 'number search missed');
+const invLine = db.prepare("SELECT name FROM order_items WHERE order_id=? AND status<>'void' LIMIT 1").get(someInv.id);
+if (invLine) {
+  const byItem = await call('GET', '/api/invoices?q=' + encodeURIComponent(invLine.name), null, tok);
+  check('invoices: found by an item inside it', byItem.body.invoices.some((v) => v.id === someInv.id), 'item search missed');
+}
+const noHit = await call('GET', '/api/invoices?q=zzz-no-such-invoice', null, tok);
+eq('invoices: a miss returns nothing', noHit.body.count, 0);
+const invDay = someInv.closed_at.slice(0, 10);
+const byDay = await call('GET', '/api/invoices?from=' + invDay + '&to=' + invDay, null, tok);
+check('invoices: the date range keeps that day', byDay.body.invoices.every((v) => v.closed_at.slice(0, 10) === invDay), 'range leaked other days');
+const byCash = await call('GET', '/api/invoices?method=cash', null, tok);
+check('invoices: payment method filter works', byCash.body.invoices.every((v) => String(v.methods).includes('cash')), 'method filter wrong');
+const waiterInv = await fetch(`${base}/api/invoices`, { headers: { 'x-token': wtok2 } });
+eq('invoices: a waiter without the reports permission is refused', waiterInv.status, 403);
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 

@@ -23,6 +23,7 @@ function permFor(method, p) {
   if (p.startsWith('/api/roles')) return 'staff';
   if (p.startsWith('/api/staff') || p.startsWith('/api/users')) return write ? 'staff' : null;
   if (p.startsWith('/api/reports')) return 'reports';
+  if (p.startsWith('/api/invoices')) return 'reports';
   if (p.startsWith('/api/closings')) return write ? 'closing' : 'reports';
   if (p.startsWith('/api/profit')) return 'profit';
   if (p.startsWith('/api/customers')) return 'customers';
@@ -353,6 +354,45 @@ function createServer(opts = {}) {
           FROM orders o LEFT JOIN tables t ON t.id=o.table_id
           WHERE o.status IN ('open','held') ORDER BY o.created_at DESC`).all();
         return json(res, 200, { orders });
+      }
+
+      // Invoice search: one place to find any paid invoice by number, customer, phone,
+      // an item inside it, date range, order type or payment method.
+      if (p === '/api/invoices' && req.method === 'GET') {
+        const qs = new URL(req.url, 'http://localhost').searchParams;
+        const term = (qs.get('q') || '').trim();
+        const from = (qs.get('from') || '').trim();
+        const to = (qs.get('to') || '').trim();
+        const type = (qs.get('type') || '').trim();
+        const method = (qs.get('method') || '').trim();
+        const limit = Math.min(Number(qs.get('limit') || 100) || 100, 300);
+        const where = ["o.status='paid'"];
+        const args = [];
+        if (from) { where.push('o.closed_at >= ?'); args.push(from.length === 10 ? from + ' 00:00:00' : from); }
+        if (to) { where.push('o.closed_at <= ?'); args.push(to.length === 10 ? to + ' 23:59:59' : to); }
+        if (type) { where.push('o.type = ?'); args.push(type); }
+        if (method) { where.push('EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.method=?)'); args.push(method); }
+        if (term) {
+          where.push(`(o.number LIKE ? OR IFNULL(c.name,'') LIKE ? OR IFNULL(c.phone,'') LIKE ?
+            OR EXISTS(SELECT 1 FROM order_items oi WHERE oi.order_id=o.id AND oi.status<>'void' AND oi.name LIKE ?))`);
+          const like = '%' + term + '%';
+          args.push(like, like, like, like);
+        }
+        const invoices = db.prepare(`SELECT o.id,o.number,o.type,o.total,o.discount,o.created_at,o.closed_at,
+            c.name AS customer_name, c.phone AS customer_phone, t.name AS table_name, u.name AS cashier_name,
+            (SELECT group_concat(DISTINCT method) FROM payments WHERE order_id=o.id) AS methods,
+            (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id=o.id AND oi.status<>'void') AS lines
+          FROM orders o
+          LEFT JOIN customers c ON c.id=o.customer_id
+          LEFT JOIN tables t ON t.id=o.table_id
+          LEFT JOIN users u ON u.id=o.cashier_id
+          WHERE ${where.join(' AND ')}
+          ORDER BY o.closed_at DESC, o.id DESC LIMIT ?`).all(...args, limit);
+        return json(res, 200, {
+          invoices,
+          count: invoices.length,
+          total: r2(invoices.reduce((a, x) => a + Number(x.total || 0), 0)),
+        });
       }
 
       if (p === '/api/orders' && req.method === 'POST') {

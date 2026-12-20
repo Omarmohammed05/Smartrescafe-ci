@@ -239,6 +239,13 @@ await evaluate(`(() => { const b = [...document.querySelectorAll('[data-tab]')].
 await sleep(1500);
 await shot('45b-settings-sub'); made.push('45b-settings-sub');
 
+// invoice search: the whole list, then narrowed to one item name
+await goto('#/invoices', 1900);
+await shot('46-invoices'); made.push('46-invoices');
+await evaluate(`(() => { const i = document.querySelector('#inv-q'); if (i) { i.value = 'شاي'; } const b = document.querySelector('[data-act="search"]'); if (b) b.click(); return true; })()`);
+await sleep(1600);
+await shot('46b-invoices-search'); made.push('46b-invoices-search');
+
 // points at the till: an order for a customer who has points, payment dialog open with points applied
 const pid = await evaluate(`(async () => {
   const h = { 'content-type': 'application/json', 'x-token': S.token };

@@ -213,6 +213,7 @@ function sidebarItems() {
     { href: '#/buy', icon: ICON.buy, label: 'المخزون والمواد', perm: 'stock' },
     { href: '#/profit', icon: ICON.reports, label: 'الأرباح', perm: 'profit' },
     { href: '#/reports', icon: ICON.reports, label: 'التقارير', perm: 'reports' },
+    { href: '#/invoices', icon: ICON.search, label: 'بحث الفواتير', perm: 'reports' },
     { href: '#/purchases', icon: ICON.buy, label: 'المشتريات', perm: 'purchases' },
     { href: '#/customers', icon: ICON.staff, label: 'العملاء والولاء', perm: 'customers' },
     { href: '#/reservations', icon: ICON.clock, label: 'الحجوزات', perm: 'reservations' },
@@ -505,6 +506,11 @@ const ENTITY = {
   item: { menu: itemMenu, load: async (id) => dbItem(id) },
   line: { menu: lineMenu, load: async (id) => (S.order ? S.order.items.find((x) => x.id === id) : null) },
   order: { menu: orderMenu, load: async (id) => (await api('/orders/' + id)).order },
+  invoice: { menu: (inv) => [
+      { id: 'view', icon: ICON.reports, label: 'عرض الفاتورة', action: () => openInvoice(inv.id) },
+      { id: 'print', icon: ICON.printer, label: 'طباعة', action: () => api('/orders/' + inv.id + '/print', { method: 'POST' }).then((r) => toastPrint(r)) },
+      { id: 'copy', icon: ICON.orders, label: 'انسخ رقم الفاتورة', action: () => { navigator.clipboard && navigator.clipboard.writeText(String(inv.number || inv.id)); toast('اتنسخ: ' + (inv.number || inv.id)); } },
+    ], load: async (id) => (await api('/orders/' + id)).order },
   printer: { menu: printerMenu, load: async (id) => (await api('/printers')).printers.find((x) => x.id === id) },
   category: { menu: categoryMenu, load: async (id) => (await api('/menu')).categories.find((x) => x.id === id) },
   customer: { menu: (c) => [
@@ -2234,6 +2240,72 @@ function toastPrint(r, prefix) {
   toast(`${prefix ? prefix + ' — ' : ''}الطباعة فشلت: ${r.error}`, true);
 }
 
+// ------------------------------------------------------------------ invoice search
+function openInvoice(id) {
+  window.open(`/api/receipt/${id}.html?width=80`, '_blank', 'width=460,height=760');
+}
+
+async function screenInvoices(params) {
+  const p = params || S.invQuery || {};
+  const qs = new URLSearchParams();
+  ['q', 'from', 'to', 'type', 'method'].forEach((k) => { if (p[k]) qs.set(k, p[k]); });
+  const data = await api('/invoices' + (qs.toString() ? '?' + qs.toString() : ''));
+  S.invQuery = p;
+  const typeAr = { dine_in: 'صالة', takeaway: 'تيك اواي', delivery: 'دليفري', pickup: 'استلام' };
+  const methodAr = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل', points: 'نقاط' };
+  const today = new Date().toISOString().slice(0, 10);
+  const html = `<div class="strip">
+    <span class="stat">فواتير <b>${data.count}</b></span>
+    <span class="stat">إجمالي <b>${money(data.total)}</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="today">النهاردة</button>
+    <button class="btn ghost" data-act="clear">مسح الفلتر</button>
+  </div>
+  <div class="page">
+    <div class="panel" style="margin-bottom:12px"><h3>بحث</h3><div style="padding:12px;display:grid;grid-template-columns:1.6fr 1fr 1fr 1fr 1fr auto;gap:8px;align-items:end">
+      <div class="form-row" style="margin:0"><label>رقم الفاتورة / العميل / تليفون / صنف</label>
+        <input id="inv-q" value="${esc(p.q || '')}" placeholder="مثال: 1042 أو أحمد أو شاي"></div>
+      <div class="form-row" style="margin:0"><label>من تاريخ</label><input id="inv-from" type="date" value="${esc(p.from || '')}"></div>
+      <div class="form-row" style="margin:0"><label>إلى تاريخ</label><input id="inv-to" type="date" value="${esc(p.to || '')}"></div>
+      <div class="form-row" style="margin:0"><label>النوع</label><select id="inv-type">
+        <option value="">الكل</option>
+        ${Object.entries(typeAr).map(([k, l]) => `<option value="${k}" ${p.type === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="form-row" style="margin:0"><label>الدفع</label><select id="inv-method">
+        <option value="">الكل</option>
+        ${Object.entries(methodAr).map(([k, l]) => `<option value="${k}" ${p.method === k ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <button class="btn lime" data-act="search">${ICON.search} بحث</button>
+    </div></div>
+    <div class="panel"><h3>النتيجة</h3>
+      <div class="grid-hd olist-hd" style="grid-template-columns:90px 130px 90px 1fr 100px 110px 90px">
+        <span>فاتورة</span><span>التاريخ</span><span>النوع</span><span>العميل</span><span>الدفع</span><span>الإجمالي</span><span>أصناف</span></div>
+      ${data.invoices.length ? data.invoices.map((v) => `<div class="olist-row" data-inv="${v.id}" data-entity="invoice:${v.id}"
+        style="grid-template-columns:90px 130px 90px 1fr 100px 110px 90px">
+        <span class="num">#${esc(v.number || v.id)}</span>
+        <span class="num">${esc((v.closed_at || v.created_at || '').slice(0, 16))}</span>
+        <span>${typeAr[v.type] || esc(v.type)}</span>
+        <span>${esc(v.customer_name || v.table_name || '—')}${v.customer_phone ? ` <span style="color:#6B7280;font-size:11px">${esc(v.customer_phone)}</span>` : ''}</span>
+        <span>${esc((v.methods || '').split(',').filter(Boolean).map((m) => methodAr[m] || m).join(' + ') || '—')}</span>
+        <span class="t">${money(v.total)}</span>
+        <span class="num">${v.lines}</span></div>`).join('')
+        : '<div class="empty">مفيش فواتير بالفلتر ده</div>'}
+    </div>
+    <p style="color:#6B7280;font-size:11.5px;margin-top:8px">كليك يمين على أي فاتورة: عرض، طباعة، نسخ الرقم. أحدث ${data.count} فاتورة بالفلتر الحالي.</p>
+  </div>`;
+  mountShell(html, '#/invoices');
+  const collect = () => ({
+    q: ($('#inv-q').value || '').trim(),
+    from: $('#inv-from').value, to: $('#inv-to').value,
+    type: $('#inv-type').value, method: $('#inv-method').value,
+  });
+  document.querySelector('[data-act="search"]').onclick = () => screenInvoices(collect());
+  $('#inv-q').onkeydown = (e) => { if (e.key === 'Enter') screenInvoices(collect()); };
+  document.querySelector('[data-act="today"]').onclick = () => screenInvoices({ from: today, to: today });
+  document.querySelector('[data-act="clear"]').onclick = () => screenInvoices({});
+  document.querySelectorAll('[data-inv]').forEach((r) => {
+    r.onclick = () => openInvoice(r.dataset.inv);
+  });
+}
+
 // ------------------------------------------------------------------ router
 async function go(hash) {
   S.route = hash;
@@ -2253,6 +2325,7 @@ async function go(hash) {
     if (hash.startsWith('#/buy')) return await screenStock();
     if (hash.startsWith('#/profit')) return await screenProfit();
     if (hash.startsWith('#/reports')) return await screenReports();
+    if (hash.startsWith('#/invoices')) return await screenInvoices();
     if (hash.startsWith('#/purchases')) return await screenPurchases();
     if (hash.startsWith('#/staff')) return await screenStaff();
     if (hash.startsWith('#/customers')) return await screenCustomers();
