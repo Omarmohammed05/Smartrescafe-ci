@@ -864,6 +864,9 @@ async function screenMenu() {
     <div class="spacer"></div>
     <button class="btn lime" data-act="new-item">صنف جديد</button>
     <button class="btn ghost" data-act="new-cat">تصنيف جديد</button>
+    <button class="btn ghost" data-act="import">${ICON.buy} استيراد Excel</button>
+    <button class="btn ghost" data-act="template">نموذج الملف</button>
+    <input type="file" id="imp-file" accept=".xlsx,.csv" class="hidden">
     <span style="font-weight:700;font-size:11.5px">كليك يمين على أي صنف أو تصنيف للتعديل</span></div>
   <div class="page"><div class="panel"><h3>المنيو</h3>
     ${menu.categories.map((c) => `<div style="padding:8px 10px;border-bottom:1px solid #EDEFF4">
@@ -877,6 +880,23 @@ async function screenMenu() {
   </div></div>`;
   mountShell(html, '#/menu');
   document.querySelector('[data-act="new-item"]').onclick = () => editItem(null, null, menu.categories[0] && menu.categories[0].id);
+  // importing a shop's own Excel sheet: four columns, code / name / category / price
+  const impFile = document.querySelector('#imp-file');
+  document.querySelector('[data-act="import"]').onclick = () => impFile.click();
+  document.querySelector('[data-act="template"]').onclick = () => window.open('/api/items/template?t=' + encodeURIComponent(S.token), '_blank');
+  impFile.onchange = () => {
+    const f = impFile.files[0];
+    if (!f) return;
+    const rd = new FileReader();
+    rd.onload = async () => {
+      try {
+        const r = await api('/items/import', { method: 'POST', body: { dataUrl: rd.result, filename: f.name } });
+        toast(`الاستيراد خلص: ${r.created} صنف جديد، ${r.updated} اتحدث، ${r.categories} تصنيف جديد`);
+        screenMenu();
+      } catch (e) { toast(e.message, true); }
+    };
+    rd.readAsDataURL(f);
+  };
   document.querySelector('[data-act="new-cat"]').onclick = () => editCategory(null);
 }
 
@@ -1099,11 +1119,12 @@ function stockModal(x) {
     fields: [
       { key: 'name', label: 'الاسم' },
       { key: 'unit', label: 'الوحدة' },
-      { key: 'qty', label: 'الكمية', type: 'number' },
+      { key: 'min_qty', label: 'الحد الأدنى للصنف', type: 'number' },
+      ...(x ? [{ key: 'qty', label: 'الكمية', type: 'number' }] : [{ key: 'opening_qty', label: 'الرصيد الافتتاحي', type: 'number' }]),
       { key: 'min_qty', label: 'الحد الأدنى', type: 'number' },
       { key: 'cost', label: 'سعر الوحدة', type: 'number' },
     ],
-    values: x || { unit: 'كجم', qty: 0, min_qty: 0, cost: 0 },
+    values: x || { unit: 'كجم', opening_qty: 0, min_qty: 0, cost: 0 },
     onSubmit: async (v) => {
       if (x) await api('/stock/' + x.id, { method: 'PATCH', body: v });
       else await api('/stock', { method: 'POST', body: v });

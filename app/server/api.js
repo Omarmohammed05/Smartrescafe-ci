@@ -6,6 +6,7 @@ const crypto = require('node:crypto');
 const { getSetting, setSetting, audit, verifyPin, nextOrderNumber, r2, nowLocal, permsOf, can, PERMS } = require('../core/db');
 const license = require('../core/license');
 const relay = require('../core/relay');
+const itemImport = require('../core/import');
 const receipt = require('../core/receipt');
 const printService = require('../core/print/service');
 
@@ -634,9 +635,10 @@ function createServer(opts = {}) {
       if (p === '/api/items' && req.method === 'POST') {
         const b = await readBody(req);
         if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
-        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
-          Number(b.price || 0), Number(b.cost || 0), b.tax_rate ?? null, b.unit || 'حبة', b.kitchen_printer_id || null, b.notes || null, b.sort || 0).lastInsertRowid;
+        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort,min_qty)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
+          Number(b.price || 0), Number(b.cost || 0), b.tax_rate ?? null, b.unit || 'حبة', b.kitchen_printer_id || null, b.notes || null, b.sort || 0,
+          Number(b.min_qty || 0)).lastInsertRowid;
         audit(db, user.id, 'item_create', 'item', id, b);
         return json(res, 200, { item: db.prepare('SELECT * FROM items WHERE id=?').get(id) });
       }
@@ -647,7 +649,7 @@ function createServer(opts = {}) {
         if (!row) return json(res, 404, { error: 'الصنف مش موجود' });
         if (req.method === 'PATCH') {
           const b = await readBody(req);
-          const fields = ['category_id', 'name', 'name_en', 'code', 'barcode', 'price', 'cost', 'tax_rate', 'unit', 'kitchen_printer_id', 'active', 'notes', 'sort'];
+          const fields = ['category_id', 'name', 'name_en', 'code', 'barcode', 'price', 'cost', 'tax_rate', 'unit', 'kitchen_printer_id', 'active', 'notes', 'sort', 'min_qty'];
           const sets = []; const vals = [];
           for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
           if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
@@ -886,8 +888,14 @@ function createServer(opts = {}) {
       if (p === '/api/stock' && req.method === 'POST') {
         const b = await readBody(req);
         if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
-        const id = db.prepare('INSERT INTO stock_items(name,unit,qty,min_qty,cost) VALUES(?,?,?,?,?)')
-          .run(b.name, b.unit || 'كجم', Number(b.qty || 0), Number(b.min_qty || 0), Number(b.cost || 0)).lastInsertRowid;
+        const opening = Number(b.opening_qty != null ? b.opening_qty : (b.qty || 0));
+        const id = db.prepare('INSERT INTO stock_items(name,unit,qty,min_qty,cost,opening_qty) VALUES(?,?,?,?,?,?)')
+          .run(b.name, b.unit || 'كجم', opening, Number(b.min_qty || 0), Number(b.cost || 0), opening).lastInsertRowid;
+        // the balance it starts with is a movement like any other, so the history adds up
+        if (opening) {
+          db.prepare('INSERT INTO stock_moves(stock_item_id,qty,kind,ref,user_id,at) VALUES(?,?,?,?,?,?)')
+            .run(id, opening, 'opening', 'رصيد افتتاحي', user.id, nowLocal());
+        }
         audit(db, user.id, 'stock_create', 'stock', id, b);
         return json(res, 200, { item: db.prepare('SELECT * FROM stock_items WHERE id=?').get(id) });
       }
@@ -1506,6 +1514,45 @@ function createServer(opts = {}) {
       }
 
       // ---------------------------------------------------------------- item photos
+      if (p === '/api/items/template' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': 'attachment; filename="smartrescafe-items.csv"' });
+        return res.end(itemImport.TEMPLATE_CSV);
+      }
+      if (p === '/api/items/import' && req.method === 'POST') {
+        const b = await readBody(req);
+        const mm = String(b.dataUrl || '').match(/^data:[^;]*;base64,(.*)$/);
+        if (!mm) return json(res, 400, { error: 'الملف مش مقروء — اختار ملف Excel أو CSV' });
+        let rows;
+        try { rows = itemImport.parseItemFile(Buffer.from(mm[1], 'base64'), b.filename || ''); }
+        catch (e) { return json(res, 400, { error: e.message }); }
+        if (!rows.length) return json(res, 400, { error: 'مفيش صفوف فيها اسم صنف' });
+        let created = 0, updated = 0, madeCats = 0;
+        const tx = db.transaction(() => {
+          for (const r of rows) {
+            let cat = db.prepare('SELECT id FROM categories WHERE name=?').get(r.category);
+            if (!cat) {
+              const cid = db.prepare('INSERT INTO categories(name,sort) VALUES(?,?)').run(r.category, 99).lastInsertRowid;
+              cat = { id: cid }; madeCats++;
+            }
+            const existing = r.code
+              ? db.prepare('SELECT id FROM items WHERE barcode=?').get(r.code) || db.prepare('SELECT id FROM items WHERE name=?').get(r.name)
+              : db.prepare('SELECT id FROM items WHERE name=?').get(r.name);
+            if (existing) {
+              db.prepare('UPDATE items SET name=?, category_id=?, price=?, barcode=COALESCE(?,barcode) WHERE id=?')
+                .run(r.name, cat.id, r.price, r.code || null, existing.id);
+              updated++;
+            } else {
+              db.prepare('INSERT INTO items(name,category_id,price,cost,barcode,active) VALUES(?,?,?,0,?,1)')
+                .run(r.name, cat.id, r.price, r.code || null);
+              created++;
+            }
+          }
+        });
+        tx();
+        audit(db, user.id, 'items_import', 'item', null, { created, updated, categories: madeCats });
+        return json(res, 200, { created, updated, categories: madeCats, rows: rows.length });
+      }
+
       if ((m = p.match(/^\/api\/items\/(\d+)\/photo$/)) && req.method === 'POST') {
         const b = await readBody(req);
         const itemId = Number(m[1]);

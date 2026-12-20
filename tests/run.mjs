@@ -902,6 +902,52 @@ check('dashboard: an assigned rider is not listed as available',
 
 await call('POST', `/api/orders/${dOrder.body.order.id}/void`, { reason: 'اختبار' }, tok).catch(() => {});
 
+
+// ------------------------------------------------------------------ Excel item import
+const importer = require('../app/core/import.js');
+const fixture = fs.readFileSync(path.join(import.meta.dirname, 'fixtures', 'items.xlsx'));
+const fxRows = importer.parseItemFile(fixture, 'items.xlsx');
+eq('import: three rows read from the xlsx', fxRows.length, 3);
+eq('import: the header row is skipped', fxRows[0].name, 'شاي بالنعناع');
+eq('import: the code is kept', fxRows[0].code, '2001');
+near('import: a decimal price survives', fxRows[1].price, 32.5, 0.001);
+eq('import: the category comes through', fxRows[1].category, 'معجنات');
+const csvRows = importer.parseItemFile(Buffer.from('code,name,category,price\n9001,صنف تجربة,قسم,12\n', 'utf8'), 'x.csv');
+eq('import: a csv file reads the same way', csvRows.length, 1);
+near('import: csv price', csvRows[0].price, 12, 0.001);
+eq('import: a header-only file yields nothing', importer.parseItemFile(Buffer.from('code,name,category,price\n', 'utf8'), 'x.csv').length, 0);
+
+const dataUrl = 'data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,' + fixture.toString('base64');
+const imp1 = await call('POST', '/api/items/import', { dataUrl, filename: 'items.xlsx' }, tok);
+eq('import: every row lands, new or updated', imp1.body.created + imp1.body.updated, 3);
+check('import: at least the two new items are created', imp1.body.created >= 2, 'created ' + imp1.body.created);
+check('import: a new category is created', imp1.body.categories >= 1, 'categories ' + imp1.body.categories);
+const menuAfterImport = (await call('GET', '/api/menu', null, tok)).body;
+check('import: an imported item shows on the menu', menuAfterImport.items.some((i) => i.name === 'كرواسون'), 'missing');
+check('import: its category shows too', menuAfterImport.categories.some((c) => c.name === 'معجنات'), 'missing category');
+const imp2 = await call('POST', '/api/items/import', { dataUrl, filename: 'items.xlsx' }, tok);
+eq('import: running it twice updates instead of duplicating', imp2.body.created, 0);
+eq('import: and reports the updates', imp2.body.updated + imp2.body.created, 3);
+eq('import: the menu did not grow', (await call('GET', '/api/menu', null, tok)).body.items.length, menuAfterImport.items.length);
+eq('import: a file with no items is refused', (await call('POST', '/api/items/import', { dataUrl: 'data:text/plain;base64,aGVsbG8=', filename: 'x.txt' }, tok)).status, 400);
+eq('import: no file at all is refused', (await call('POST', '/api/items/import', {}, tok)).status, 400);
+const tplRes = await fetch(base + '/api/items/template?t=' + tok);
+eq('import: the template downloads', tplRes.status, 200);
+check('import: the template is a csv with the four columns', (await tplRes.text()).split('\n')[0].includes('code,name,category,price'), 'header');
+
+
+
+// ------------------------------------------------------------------ opening balance and item minimums
+const opening = await call('POST', '/api/stock', { name: 'مادة افتتاحية', unit: 'كجم', opening_qty: 12, cost: 20, min_qty: 3 }, tok);
+eq('stock: the opening balance becomes the quantity', opening.body.item.qty, 12);
+eq('stock: the opening balance is kept on the record', opening.body.item.opening_qty, 12);
+eq('stock: the opening balance is a movement too',
+  db.prepare("SELECT COUNT(*) c FROM stock_moves WHERE stock_item_id=? AND kind='opening'").get(opening.body.item.id).c, 1);
+const itMin = await call('POST', '/api/items', { name: 'صنف بحد أدنى', category_id: menuAfterImport.categories[0].id, price: 10, min_qty: 5 }, tok);
+eq('item: a minimum quantity is stored', itMin.body.item.min_qty, 5);
+eq('item: the minimum can be edited', (await call('PATCH', '/api/items/' + itMin.body.item.id, { min_qty: 8 }, tok)).body.item.min_qty, 8);
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 

@@ -115,6 +115,7 @@ await shot('12-edit-table'); made.push('12-edit-table opened=' + opened);
 await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
 
 await goto('#/menu', 1800);
+await shot('44-menu-import'); made.push('44-menu-import');
 await rightClick('[data-entity^="item:"]', 2);
 await shot('13-ctx-item'); made.push('13-ctx-item');
 const openedItem = await clickMenu('تعديل الصنف');

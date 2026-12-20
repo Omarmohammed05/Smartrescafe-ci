@@ -32,6 +32,9 @@ function migrate(db) {
   if (!cols('users').includes('role_id')) db.exec('ALTER TABLE users ADD COLUMN role_id INTEGER');
   // a line can carry its own discount and a typed price, so the number pad can change either
   if (!cols('order_items').includes('discount')) db.exec('ALTER TABLE order_items ADD COLUMN discount REAL NOT NULL DEFAULT 0');
+  // the balance a material starts with, and the minimum an item should keep on hand
+  if (!cols('stock_items').includes('opening_qty')) db.exec('ALTER TABLE stock_items ADD COLUMN opening_qty REAL NOT NULL DEFAULT 0');
+  if (!cols('items').includes('min_qty')) db.exec('ALTER TABLE items ADD COLUMN min_qty REAL NOT NULL DEFAULT 0');
   // the payments check has to grow to accept a loyalty-points line, so rebuild the table
   const paySql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").get();
   if (paySql && !paySql.sql.includes("'points'")) {
