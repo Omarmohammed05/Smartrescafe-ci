@@ -2282,23 +2282,56 @@ async function screenReceiptDesigner() {
     <button class="btn ghost" data-act="real">فاتورة حقيقية</button>
     <button class="btn lime" data-act="save">حفظ التصميم</button>
   </div>
-  <div class="page"><div class="grid2">
+  <div class="page"><div style="display:grid;grid-template-columns:minmax(0,1fr) 460px;gap:12px;align-items:start">
     <div class="panel"><h3>ترتيب السطور</h3>
       <div id="rd-lines" style="padding:8px 0"></div>
       <p style="color:#6B7280;font-size:11.5px;padding:0 12px 12px">اسحب السطر من المقبض على اليمين لترتيبه. العين تخفي السطر من الفاتورة، والأزرار تظبط المحاذاة وحجم الخط.</p>
     </div>
     <div class="panel"><h3>معاينة 80 مم</h3>
-      <div style="padding:12px;display:flex;justify-content:center;background:#EEF0F5">
-        <iframe id="rd-preview" style="width:302px;height:620px;border:1px solid #D9DCE6;background:#fff;border-radius:6px"></iframe>
+      <div id="rd-preview-wrap" style="padding:12px;display:flex;justify-content:center;background:#EEF0F5;overflow:hidden">
+        <div id="rd-preview-frame" style="position:relative;width:302px;height:620px">
+          <iframe id="rd-preview" style="position:absolute;top:0;right:0;width:576px;height:620px;border:1px solid #D9DCE6;background:#fff;border-radius:6px;transform-origin:top right"></iframe>
+        </div>
       </div>
+      <p style="color:#6B7280;font-size:11.5px;padding:0 12px 12px">المعاينة بنفس عرض الطابعة (80 مم) وبتملأ الشاشة على قد ما تقدر، فالسطور بتظهر كاملة مهما كان حجم النافذة.</p>
     </div>
   </div></div>`;
   mountShell(html, '#/receipt-designer');
 
+  // The receipt is laid out at the printer's real width (576px for 80mm). The preview
+  // scales that whole page to whatever room the panel has, so nothing is ever clipped,
+  // and it redraws on resize.
+  const fitPreview = () => {
+    const f = $('#rd-preview'); const wrap = $('#rd-preview-wrap'); const box = $('#rd-preview-frame');
+    if (!f || !wrap || !box) return;
+    const room = Math.max(180, wrap.clientWidth - 24);
+    let w = 576;
+    let h = 620;
+    try {
+      const doc = f.contentDocument;
+      if (doc && doc.documentElement) {
+        w = Math.max(576, doc.documentElement.scrollWidth || 576);
+        h = Math.max(320, doc.documentElement.scrollHeight || 0);
+      }
+    } catch { /* the frame is same-origin, so this only fails before it loads */ }
+    const s2 = Math.min(1, room / w);
+    f.style.width = w + 'px';
+    f.style.transform = `scale(${s2})`;
+    f.style.height = h + 'px';
+    box.style.width = Math.round(w * s2) + 'px';
+    box.style.height = Math.round(h * s2) + 'px';
+  };
+  if (S.rdResize) window.removeEventListener('resize', S.rdResize);
+  S.rdResize = fitPreview;
+  window.addEventListener('resize', S.rdResize);
+
   const preview = async () => {
     const r = await api('/receipt-design/preview', { method: 'POST', body: { design } });
     const f = $('#rd-preview');
-    if (f) f.srcdoc = r.html;
+    if (!f) return;
+    f.onload = () => setTimeout(fitPreview, 80);
+    f.srcdoc = r.html;
+    setTimeout(fitPreview, 400);
   };
 
   const render = () => {

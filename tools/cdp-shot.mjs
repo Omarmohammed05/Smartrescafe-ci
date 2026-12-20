@@ -288,6 +288,12 @@ await evaluate(`(() => {
 })()`);
 await sleep(1600);
 await shot('49c-designer-reordered'); made.push('49c-designer-reordered');
+// a narrower window: the preview has to keep every line whole there too
+await send('Emulation.setDeviceMetricsOverride', { width: 1100, height: 800, deviceScaleFactor: 2, mobile: false });
+await sleep(1400);
+await shot('49d-designer-narrow'); made.push('49d-designer-narrow');
+await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 2, mobile: false });
+await sleep(1200);
 await evaluate(`document.querySelector('[data-act="save"]').click(); 1`);
 await sleep(1400);
 

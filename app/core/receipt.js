@@ -143,6 +143,9 @@ function toHtml(model, opts = {}) {
   const num = (v) => {
     const t = String(v == null ? '' : v);
     if (!/\d/.test(t)) return esc(t);
+    // an invoice number like #0006 is one run: keeping the hash outside the LTR box
+    // would push it to the wrong side of the digits inside Arabic text
+    if (/^#[0-9]+$/.test(t)) return `<span class="num">${esc(t)}</span>`;
     return esc(t).replace(/([+\d][\d\s()\/+:.-]*\d)/g, (m) => `<span class="num">${m}</span>`);
   };
   const d = designCore.normalize(opts.design || model.design);
@@ -154,7 +157,7 @@ function toHtml(model, opts = {}) {
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
 <style>
   html,body{margin:0;padding:0;background:#fff;color:#000;}
-  body{width:${px}px;font-family:"Cairo","Noto Sans Arabic",sans-serif;font-size:${widthMm === 58 ? 15 : 19}px;line-height:1.35;padding:8px 10px 18px;}
+  body{width:${px}px;box-sizing:border-box;font-family:"Cairo","Noto Sans Arabic",sans-serif;font-size:${widthMm === 58 ? 15 : 19}px;line-height:1.35;padding:8px 10px 18px;}
   .logo{width:64px;height:64px;margin:0 auto 4px;border-radius:14px;background:#4B2142;display:flex;align-items:center;justify-content:center;}
   .logo svg{width:44px;height:44px}
   h1{font-size:${widthMm === 58 ? 22 : 28}px;margin:2px 0;text-align:center;font-weight:800;letter-spacing:-.3px}
