@@ -1,0 +1,186 @@
+// Smart ResCafe licence relay — a Cloudflare Worker.
+//
+// A device asks once with its code, the owner approves it from /admin, and from then on the
+// device's check-in returns a signed licence file and silently rolls the window forward.
+// The offline .src file keeps working as a fallback, so a shop with no internet is never locked out.
+//
+// Secrets (wrangler secret put):
+//   LICENSE_SIGNING_KEY  base64 of the PKCS8 DER for the Ed25519 vendor key
+//   ADMIN_TOKEN          the password for /admin
+// Binding:
+//   DB  D1 database with relay/schema.sql applied
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, PRODUCT } from './core.mjs';
+
+const json = (body, code = 200) =>
+  new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+
+async function readJson(req) {
+  try { return await req.json(); } catch { return {}; }
+}
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// Ed25519 in WebCrypto: the same key the app already carries the public half of, so a
+// licence from the relay verifies with the exact code path an offline file uses.
+async function signPayload(payload, pkcs8B64) {
+  const key = await crypto.subtle.importKey('pkcs8', b64ToBytes(pkcs8B64), { name: 'Ed25519' }, false, ['sign']);
+  const sig = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(canonical(payload)));
+  let bin = '';
+  for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function adminOk(req, url, env) {
+  const token = req.headers.get('x-admin-token') || url.searchParams.get('token') || '';
+  return Boolean(env.ADMIN_TOKEN) && token === env.ADMIN_TOKEN;
+}
+
+async function deviceRow(env, product, device) {
+  return env.DB.prepare('SELECT * FROM devices WHERE product=? AND device=?').bind(product, device).first();
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    const p = url.pathname;
+
+    if (p === '/' || p === '/health') return json({ ok: true, product: PRODUCT, service: 'smartrescafe-licence-relay' });
+
+    // ---- device side
+    if (p === '/api/licence/request' && req.method === 'POST') {
+      const b = await readJson(req);
+      const c = cleanRequest(b);
+      if (c.error) return json({ error: c.error }, 400);
+      const now = new Date().toISOString();
+      const row = await deviceRow(env, c.product, c.device);
+      if (!row) {
+        await env.DB.prepare(`INSERT INTO devices(product,device,shop,phone,status,plan,days,lifetime,first_seen,last_seen)
+          VALUES(?,?,?,?,'pending','pro',365,0,?,?)`).bind(c.product, c.device, c.shop || null, c.phone || null, now, now).run();
+      } else {
+        await env.DB.prepare('UPDATE devices SET last_seen=?, shop=COALESCE(?,shop), phone=COALESCE(?,phone) WHERE id=?')
+          .bind(now, c.shop || null, c.phone || null, row.id).run();
+      }
+      const fresh = await deviceRow(env, c.product, c.device);
+      return json({ status: decide(fresh).status });
+    }
+
+    if (p === '/api/licence/check' && req.method === 'POST') {
+      const b = await readJson(req);
+      const c = cleanRequest(b);
+      if (c.error) return json({ error: c.error }, 400);
+      let row = await deviceRow(env, c.product, c.device);
+      if (!row) return json({ status: 'pending' });
+      await env.DB.prepare('UPDATE devices SET last_seen=? WHERE id=?').bind(new Date().toISOString(), row.id).run();
+      const d = decide(row);
+      if (d.status !== 'active') return json({ status: d.status });
+      row = renewIfNeeded(row);
+      if (row.expires && row.expires !== (await deviceRow(env, c.product, c.device)).expires) {
+        await env.DB.prepare('UPDATE devices SET expires=? WHERE id=?').bind(row.expires, row.id).run();
+      }
+      const payload = buildPayload(row);
+      const sig = await signPayload(payload, env.LICENSE_SIGNING_KEY);
+      return json({ status: 'active', licence: JSON.stringify({ ...payload, sig }), expires: payload.expires, lifetime: payload.lifetime });
+    }
+
+    // ---- admin side
+    if (p === '/admin' || p === '/admin/') {
+      return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
+    if (p.startsWith('/api/admin/')) {
+      if (!adminOk(req, url, env)) return json({ error: 'مفتاح الإدارة غلط' }, 401);
+      if (p === '/api/admin/devices' && req.method === 'GET') {
+        const rows = await env.DB.prepare('SELECT * FROM devices ORDER BY status, last_seen DESC LIMIT 500').all();
+        return json({ devices: rows.results || [], today: today() });
+      }
+      if (p === '/api/admin/approve' && req.method === 'POST') {
+        const b = await readJson(req);
+        const device = String(b.device || '').toUpperCase();
+        const lifetime = b.lifetime ? 1 : 0;
+        const days = Number(b.days || 365);
+        const now = new Date().toISOString();
+        const expires = lifetime ? null : new Date(Date.now() + days * 86400e3).toISOString().slice(0, 10);
+        await env.DB.prepare(`UPDATE devices SET status='active', plan=?, days=?, lifetime=?, expires=?, shop=COALESCE(?,shop), note=COALESCE(?,note), approved_at=?
+          WHERE product=? AND device=?`).bind(b.plan || 'pro', days, lifetime, expires, b.shop || null, b.note || null, now, PRODUCT, device).run();
+        return json({ ok: true, device, lifetime, expires });
+      }
+      if (p === '/api/admin/revoke' && req.method === 'POST') {
+        const b = await readJson(req);
+        await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
+        return json({ ok: true });
+      }
+      if (p === '/api/admin/delete' && req.method === 'POST') {
+        const b = await readJson(req);
+        await env.DB.prepare('DELETE FROM devices WHERE product=? AND device=?').bind(PRODUCT, String(b.device || '').toUpperCase()).run();
+        return json({ ok: true });
+      }
+      return json({ error: 'مسار غير معروف' }, 404);
+    }
+
+    return json({ error: 'مسار غير معروف' }, 404);
+  },
+};
+
+const ADMIN_HTML = `<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>تراخيص Smart ResCafe</title>
+<style>
+ body{font-family:system-ui,"Segoe UI",Tahoma,sans-serif;background:#2B2358;color:#1F2430;margin:0;padding:18px}
+ .card{background:#fff;border-radius:12px;padding:16px;max-width:1150px;margin:0 auto 14px}
+ h1{font-size:18px;margin:0 0 12px}
+ table{width:100%;border-collapse:collapse;font-size:13px}
+ th,td{padding:8px;border-bottom:1px solid #E6E8EF;text-align:right}
+ th{background:#F4F5F8;font-size:12px}
+ code{background:#F4F5F8;padding:2px 6px;border-radius:5px;font-size:12px}
+ button{background:#2E9E5B;color:#fff;border:0;border-radius:7px;padding:6px 10px;font-weight:700;cursor:pointer}
+ button.red{background:#D8232B} button.grey{background:#6B7280}
+ input{font:inherit;padding:6px 8px;border:1px solid #D9DCE6;border-radius:7px}
+ .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+ .pill{padding:2px 8px;border-radius:9px;font-size:11px;font-weight:800}
+ .pending{background:#FFF3CD;color:#8A6D00} .active{background:#E4F6EB;color:#1E6B3D} .revoked{background:#FDE7E8;color:#A3121A}
+</style></head><body>
+<div class="card">
+  <h1>تراخيص Smart ResCafe</h1>
+  <div class="row">
+    <input id="token" placeholder="مفتاح الإدارة" style="width:220px">
+    <button onclick="load()">تحديث</button>
+    <span id="msg" style="color:#6B7280;font-size:12px"></span>
+  </div>
+  <div id="list">اكتب مفتاح الإدارة واضغط تحديث.</div>
+</div>
+<script>
+const el=(id)=>document.getElementById(id);
+const tok=()=>{ const t=el('token').value.trim(); localStorage.setItem('srcf_admin',t); return t; };
+el('token').value=localStorage.getItem('srcf_admin')||'';
+const api=async(path,body)=>{
+  const r=await fetch('/api/admin/'+path,{method:body?'POST':'GET',headers:{'content-type':'application/json','x-admin-token':tok()},body:body?JSON.stringify(body):undefined});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||'خطأ');
+  return d;
+};
+async function approve(device,lifetime){
+  const days=Number(prompt('المدة بالأيام (اتساب على الموافقة)','365')||0);
+  if(!days && !lifetime) return;
+  await api('approve',{device,days:days||365,lifetime});
+  el('msg').textContent='اتوافق على '+device; load();
+}
+async function revoke(device){ if(!confirm('إلغاء الترخيص للجهاز '+device+'؟')) return; await api('revoke',{device}); load(); }
+async function del(device){ if(!confirm('مسح الجهاز '+device+' من القائمة؟')) return; await api('delete',{device}); load(); }
+async function load(){
+  try{
+    const d=await api('devices');
+    if(!d.devices.length){ el('list').textContent='مفيش أجهزة لسه.'; return; }
+    el('list').innerHTML='<table><tr><th>الجهاز</th><th>المحل</th><th>الحالة</th><th>ينتهي</th><th>مدى الحياة</th><th>آخر ظهور</th><th></th></tr>'+
+      d.devices.map(x=>'<tr><td><code>'+x.device+'</code></td><td>'+(x.shop||'—')+'</td>'+
+        '<td><span class="pill '+x.status+'">'+x.status+'</span></td><td>'+(x.lifetime?'—':(x.expires||'—'))+'</td>'+
+        '<td>'+(x.lifetime?'نعم':'لا')+'</td><td>'+(x.last_seen||'').slice(0,16).replace('T',' ')+'</td>'+
+        '<td><button onclick="approve(\\''+x.device+'\\',false)">موافقة</button> '+
+        '<button class="grey" onclick="approve(\\''+x.device+'\\',true)">مدى الحياة</button> '+
+        '<button class="red" onclick="revoke(\\''+x.device+'\\')">إلغاء</button> '+
+        '<button class="grey" onclick="del(\\''+x.device+'\\')">مسح</button></td></tr>').join('')+'</table>';
+  }catch(e){ el('msg').textContent=e.message; }
+}
+</script></body></html>`;

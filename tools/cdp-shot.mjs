@@ -100,7 +100,9 @@ await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}#/tables
 await sleep(2600);
 
 const made = [];
-await shot('10-tables'); made.push('10-tables');
+await goto('#/license', 1800);
+await shot('41-licence-relay'); made.push('41-licence-relay');
+await goto('#/tables', 1400);
 await rightClick('.ttile.occupied', 0);
 await shot('11-ctx-table'); made.push('11-ctx-table');
 const opened = await clickMenu('تعديل الطاولة');

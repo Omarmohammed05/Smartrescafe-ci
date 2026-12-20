@@ -1,0 +1,112 @@
+// Local harness for the licence relay: the same routes as the Worker, an in-memory table
+// instead of D1, and Node's crypto instead of WebCrypto. Used by the test suite and by
+// `node relay/local.mjs` when you want to try the device flow before deploying.
+import http from 'node:http';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today } from './core.mjs';
+
+export function createRelay({ privateKey, adminToken = 'admin', now = () => new Date() } = {}) {
+  const rows = new Map();
+  const key = (product, device) => product + '|' + device;
+
+  function sign(payload) {
+    const sig = crypto.sign(null, Buffer.from(canonical(payload)), privateKey);
+    return JSON.stringify({ ...payload, sig: sig.toString('base64') });
+  }
+
+  function handle(method, path, body, headers = {}) {
+    const nowIso = now().toISOString();
+    if (path === '/health') return { status: 200, body: { ok: true } };
+
+    if (path === '/api/licence/request' && method === 'POST') {
+      const c = cleanRequest(body || {});
+      if (c.error) return { status: 400, body: { error: c.error } };
+      const k = key(c.product, c.device);
+      const row = rows.get(k);
+      if (!row) {
+        rows.set(k, { product: c.product, device: c.device, shop: c.shop || null, phone: c.phone || null, status: 'pending',
+          plan: 'pro', days: 365, lifetime: 0, expires: null, first_seen: nowIso, last_seen: nowIso });
+      } else {
+        row.last_seen = nowIso;
+        if (c.shop) row.shop = c.shop;
+      }
+      return { status: 200, body: { status: decide(rows.get(k)).status } };
+    }
+
+    if (path === '/api/licence/check' && method === 'POST') {
+      const c = cleanRequest(body || {});
+      if (c.error) return { status: 400, body: { error: c.error } };
+      const row = rows.get(key(c.product, c.device));
+      if (!row) return { status: 200, body: { status: 'pending' } };
+      row.last_seen = nowIso;
+      const d = decide(row);
+      if (d.status !== 'active') return { status: 200, body: { status: d.status } };
+      const renewed = renewIfNeeded(row);
+      row.expires = renewed.expires;
+      const payload = buildPayload(row);
+      return { status: 200, body: { status: 'active', licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime } };
+    }
+
+    if (path === '/admin') return { status: 200, html: '<!doctype html><title>relay</title><h1>relay admin</h1>' };
+
+    if (path.startsWith('/api/admin/')) {
+      const token = headers['x-admin-token'] || '';
+      if (token !== adminToken) return { status: 401, body: { error: 'مفتاح الإدارة غلط' } };
+      if (path === '/api/admin/devices') return { status: 200, body: { devices: [...rows.values()], today: today(now()) } };
+      if (path === '/api/admin/approve') {
+        const row = rows.get(key('smartrescafe', String(body.device || '').toUpperCase()));
+        if (!row) return { status: 404, body: { error: 'الجهاز مش موجود' } };
+        const lifetime = body.lifetime ? 1 : 0;
+        const days = Number(body.days || 365);
+        row.status = 'active';
+        row.days = days;
+        row.lifetime = lifetime;
+        row.plan = body.plan || 'pro';
+        row.expires = lifetime ? null : new Date(now().getTime() + days * 86400e3).toISOString().slice(0, 10);
+        row.approved_at = nowIso;
+        if (body.shop) row.shop = body.shop;
+        return { status: 200, body: { ok: true } };
+      }
+      if (path === '/api/admin/revoke') {
+        const row = rows.get(key('smartrescafe', String(body.device || '').toUpperCase()));
+        if (row) row.status = 'revoked';
+        return { status: 200, body: { ok: true } };
+      }
+      if (path === '/api/admin/delete') {
+        rows.delete(key('smartrescafe', String(body.device || '').toUpperCase()));
+        return { status: 200, body: { ok: true } };
+      }
+      return { status: 404, body: { error: 'مسار غير معروف' } };
+    }
+    return { status: 404, body: { error: 'مسار غير معروف' } };
+  }
+
+  return { handle, rows };
+}
+
+export function startRelay(opts) {
+  const relay = createRelay(opts);
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; });
+    req.on('end', () => {
+      let body = {};
+      try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const out = relay.handle(req.method, url.pathname, body, { 'x-admin-token': req.headers['x-admin-token'] || url.searchParams.get('token') || '' });
+      if (out.html) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(out.html); }
+      res.writeHead(out.status, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(out.body));
+    });
+  });
+  return { relay, server };
+}
+
+if (process.argv[1] && process.argv[1].endsWith('local.mjs')) {
+  const pem = process.env.SRCF_RELAY_KEY;
+  if (!pem) { console.error('SRCF_RELAY_KEY must point at a PEM file with an Ed25519 private key'); process.exit(1); }
+  const privateKey = crypto.createPrivateKey(fs.readFileSync(pem, 'utf8'));
+  const { server } = startRelay({ privateKey, adminToken: process.env.SRCF_ADMIN_TOKEN || 'admin' });
+  server.listen(4199, '127.0.0.1', () => console.log('relay on http://127.0.0.1:4199 (admin token: ' + (process.env.SRCF_ADMIN_TOKEN || 'admin') + ')'));
+}

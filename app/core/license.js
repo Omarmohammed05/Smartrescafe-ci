@@ -139,6 +139,7 @@ function state(db) {
       const p = v.payload;
       return {
         mode: 'licensed', customer: p.customer || '', plan: p.plan || '',
+        source: p.source === 'relay' ? 'relay' : 'file',
         expiresAt: p.lifetime ? null : p.expires || null, lifetime: !!p.lifetime,
         daysLeft: p.lifetime ? null : daysUntil(p.expires),
         deviceCode: row.device_code, tamper, writeAllowed: true,

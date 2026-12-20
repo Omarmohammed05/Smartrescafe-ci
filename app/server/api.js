@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { getSetting, setSetting, audit, verifyPin, nextOrderNumber, r2, nowLocal, permsOf, can, PERMS } = require('../core/db');
 const license = require('../core/license');
+const relay = require('../core/relay');
 const receipt = require('../core/receipt');
 const printService = require('../core/print/service');
 
@@ -280,6 +281,14 @@ function createServer(opts = {}) {
       const perms = permsOf(db, user);
       const need = permFor(req.method, p);
       if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+
+      if (p === '/api/license/relay' && req.method === 'GET') {
+        return json(res, 200, { relay: relay.state(db), license: license.state(db) });
+      }
+      if (p === '/api/license/relay/check' && req.method === 'POST') {
+        const r = await relay.refresh(db, { force: true, version: VERSION, dataDir: opts.dataDir });
+        return json(res, 200, { result: r, relay: relay.state(db), license: license.state(db) });
+      }
 
       if (p === '/api/license/activate' && req.method === 'POST') {
         const { text } = await readBody(req);

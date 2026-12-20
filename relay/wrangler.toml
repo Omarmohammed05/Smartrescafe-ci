@@ -1,0 +1,12 @@
+name = "smartrescafe-licences"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+# D1 database. Create it once:
+#   npx wrangler d1 create smartrescafe-licences
+# then paste the id it prints here and apply the schema:
+#   npx wrangler d1 execute smartrescafe-licences --remote --file=schema.sql
+[[d1_databases]]
+binding = "DB"
+database_name = "smartrescafe-licences"
+database_id = "PUT-THE-ID-HERE"

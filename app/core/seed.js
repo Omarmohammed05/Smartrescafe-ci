@@ -29,6 +29,7 @@ const DEFAULT_SETTINGS = {
   delivery_enabled: true,
   reservations_enabled: true,
   receipt_show_driver: true,
+  license_relay_url: '',
 };
 
 function seed(db, opts = {}) {

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const { openDb } = require('./core/db');
 const { seed } = require('./core/seed');
 const { createServer } = require('./server/api');
+const relay = require('./core/relay');
 
 app.disableHardwareAcceleration();
 const ICON = path.join(__dirname, 'renderer', 'img', 'icon.png');
@@ -40,6 +41,12 @@ async function start() {
   server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs') });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  // Ask the licence relay in the background. A shop with no internet, a pending approval or
+  // a dead relay all just leave the device on what it already has.
+  const refreshLicence = () => relay.refresh(db, { version: app.getVersion(), dataDir: dataDir() }).catch(() => {});
+  refreshLicence();
+  setInterval(refreshLicence, 6 * 3600 * 1000);
 
   win = new BrowserWindow({
     width: 1366, height: 768, minWidth: 1180, minHeight: 700,
