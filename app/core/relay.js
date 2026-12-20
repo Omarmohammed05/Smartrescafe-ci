@@ -60,6 +60,15 @@ async function check(db, opts = {}) {
   setSetting(db, 'license_relay_last_check', new Date().toISOString());
   setSetting(db, 'license_relay_error', null);
 
+  // the relay names the key it signs with; if that is not the key this build trusts, stop
+  // here rather than letting every device fail with a confusing "bad signature"
+  const mine = license.keyFingerprint();
+  if (data.key && mine && data.key !== mine) {
+    setSetting(db, 'license_relay_status', 'key_mismatch');
+    setSetting(db, 'license_relay_error', `السيرفر بيوقّع بمفتاح ${data.key} والبرنامج متظبط على ${mine}`);
+    return { ok: false, status: 'key_mismatch', error: 'relay key does not match this build' };
+  }
+
   if (data.status === 'active' && data.licence) {
     const v = license.verifyLicense(data.licence);
     if (!v.ok) {

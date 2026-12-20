@@ -263,7 +263,7 @@ function createServer(opts = {}) {
         return json(res, 200, { users: db.prepare(`SELECT u.id,u.name,u.role,u.role_id,COALESCE(r.name,u.role) role_name FROM users u LEFT JOIN roles r ON r.id=u.role_id WHERE u.active=1 ORDER BY u.id`).all() });
       }
       if (p === '/api/license' && req.method === 'GET') {
-        return json(res, 200, { ...lic, product: license.PRODUCT, version: VERSION });
+        return json(res, 200, { ...lic, product: license.PRODUCT, version: VERSION, key: license.keyFingerprint() });
       }
       if (!user) return json(res, 401, { error: 'محتاج تسجيل دخول' });
 

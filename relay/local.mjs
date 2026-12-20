@@ -10,6 +10,12 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
   const rows = new Map();
   const key = (product, device) => product + '|' + device;
 
+  function keyName() {
+    const raw = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).subarray(-32);
+    const h = crypto.createHash('sha256').update(raw).digest('hex').toUpperCase();
+    return h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16);
+  }
+
   function sign(payload) {
     const sig = crypto.sign(null, Buffer.from(canonical(payload)), privateKey);
     return JSON.stringify({ ...payload, sig: sig.toString('base64') });
@@ -17,7 +23,7 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
 
   function handle(method, path, body, headers = {}) {
     const nowIso = now().toISOString();
-    if (path === '/health') return { status: 200, body: { ok: true } };
+    if (path === '/health') return { status: 200, body: { ok: true, key: keyName() } };
 
     if (path === '/api/licence/request' && method === 'POST') {
       const c = cleanRequest(body || {});
@@ -45,7 +51,7 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
       const renewed = renewIfNeeded(row);
       row.expires = renewed.expires;
       const payload = buildPayload(row);
-      return { status: 200, body: { status: 'active', licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime } };
+      return { status: 200, body: { status: 'active', licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime, key: keyName() } };
     }
 
     if (path === '/admin') return { status: 200, html: '<!doctype html><title>relay</title><h1>relay admin</h1>' };
@@ -67,6 +73,17 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
         row.approved_at = nowIso;
         if (body.shop) row.shop = body.shop;
         return { status: 200, body: { ok: true } };
+      }
+      if (path === '/api/admin/issue') {
+        const c = cleanRequest({ product: 'smartrescafe', device: body.device });
+        if (c.error) return { status: 400, body: { error: c.error } };
+        const days = Number(body.days || 365);
+        const lifetime = body.lifetime ? 1 : 0;
+        const row = { device: c.device, shop: body.shop || '', plan: body.plan || 'pro', days, lifetime,
+          expires: lifetime ? null : new Date(now().getTime() + days * 86400e3).toISOString().slice(0, 10) };
+        const payload = { ...buildPayload(row, now()), source: 'file' };  // a downloaded file, not a live check-in
+        return { status: 200, body: { licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime,
+          key: keyName(), filename: 'smartrescafe-' + c.device + '.src' } };
       }
       if (path === '/api/admin/revoke') {
         const row = rows.get(key('smartrescafe', String(body.device || '').toUpperCase()));
