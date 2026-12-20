@@ -244,3 +244,110 @@ export async function dashRoute({ store, hash, now = new Date(), body = {}, path
 
   return fail(404, 'مسار غير معروف');
 }
+
+
+// ---------------------------------------------------------------- customer orders
+// The relay only carries the order across the gap between the customer's phone and the shop.
+// Two states, and they are not the same thing:
+//   pending  - the relay has it; the shop has not collected and acknowledged it yet
+//   accepted - the shop collected it and said it saved it
+// Nothing else is claimed. A shop that is switched off leaves orders pending, and the page
+// says so instead of confirming.
+export const ORDER_TTL_DAYS = 3;
+
+export function cleanOrder(body = {}) {
+  const clientRef = String(body.client_ref || '').slice(0, 80);
+  const lines = Array.isArray(body.lines) ? body.lines : [];
+  const clean = [];
+  for (const l of lines.slice(0, 60)) {
+    const itemId = Number(l.itemId);
+    const qty = Math.min(99, Math.max(0, Number(l.qty) || 0));
+    if (!Number.isFinite(itemId) || itemId <= 0 || !qty) continue;
+    clean.push({ itemId, qty, note: String(l.note || '').slice(0, 200) });
+  }
+  if (!clean.length) return { error: 'مفيش أصناف في الطلب' };
+  if (!clientRef) return { error: 'الطلب مش متعرّف' };
+  return {
+    order: {
+      client_ref: clientRef,
+      branch: String(body.branch || '').slice(0, 40),
+      type: ['pickup', 'delivery', 'takeaway'].includes(body.type) ? body.type : 'pickup',
+      note: String(body.note || '').slice(0, 300),
+      phone: String(body.phone || '').slice(0, 30),
+      lines: clean,
+    },
+  };
+}
+
+export async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null }) {
+  const iso = now.toISOString();
+
+  // the customer's phone sends the order; the branch token is the only credential it has
+  let m = path.match(/^\/api\/order\/([A-Za-z0-9_-]{8,64})$/);
+  if (m && method === 'POST') {
+    const branch = await store.get('branch_token', m[1]);
+    if (!branch) return { status: 404, body: { error: 'المنيو ده مش متاح' } };
+    const c = cleanOrder(body);
+    if (c.error) return { status: 400, body: { error: c.error } };
+    const refKey = 'ref:' + m[1] + ':' + c.order.client_ref;
+    const seen = await store.get('order_ref', refKey);
+    if (seen) {
+      const row = await store.get('order', seen);
+      return { status: 200, body: { ok: true, id: seen, state: row && row.acked_at ? 'accepted' : 'pending', repeat: true } };
+    }
+    const id = (await hash(m[1] + c.order.client_ref + iso)).slice(0, 24);
+    await store.put('order', id, {
+      id, branch: branch.branch, token: m[1], payload: c.order, at: iso,
+      acked_at: null, attempts: 0, order_number: null,
+    });
+    await store.put('order_ref', refKey, id);
+    return { status: 200, body: { ok: true, id, state: 'pending' } };
+  }
+
+  // the customer's page asks what happened to it
+  m = path.match(/^\/api\/order\/([A-Za-z0-9_-]{8,64})\/status$/);
+  if (m && method === 'GET') {
+    const branch = await store.get('branch_token', m[1]);
+    if (!branch) return { status: 404, body: { error: 'المنيو ده مش متاح' } };
+    const ref = String(query.client_ref || '').slice(0, 80);
+    const id = ref ? await store.get('order_ref', 'ref:' + m[1] + ':' + ref) : null;
+    const row = id ? await store.get('order', id) : null;
+    if (!row) return { status: 404, body: { state: 'unknown' } };
+    return { status: 200, body: { state: row.acked_at ? 'accepted' : 'pending', order_number: row.order_number || null, at: row.at } };
+  }
+
+  // the shop collects what is waiting for it, authenticated as a paired phone of that shop
+  if (path === '/api/order/pull' && method === 'GET') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const all = await store.list('order');
+    const mine = all
+      .filter((r) => !r.acked_at && (!shop.device || !r.branch || r.branch === shop.device))
+      .sort((a, b) => (a.at < b.at ? -1 : 1))
+      .slice(0, 50)
+      .map((r) => ({ id: r.id, payload: r.payload, at: r.at, attempts: r.attempts || 0 }));
+    for (const r of mine) {
+      const row = await store.get('order', r.id);
+      if (row) await store.put('order', r.id, { ...row, attempts: (row.attempts || 0) + 1, last_pull: iso });
+    }
+    return { status: 200, body: { orders: mine } };
+  }
+
+  // and says it saved them. Only then does the customer see "accepted".
+  if (path === '/api/order/ack' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body, query) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const ids = Array.isArray(body.ids) ? body.ids.slice(0, 50) : [];
+    const numbers = body.numbers && typeof body.numbers === 'object' ? body.numbers : {};
+    let acked = 0;
+    for (const id of ids) {
+      const row = await store.get('order', String(id));
+      if (!row) continue;
+      if (!row.acked_at) await store.put('order', row.id, { ...row, acked_at: iso, order_number: numbers[row.id] || null });
+      acked += 1;
+    }
+    return { status: 200, body: { ok: true, acked } };
+  }
+
+  return { status: 404, body: { error: 'مش موجود' } };
+}
