@@ -12,3 +12,4 @@ Run it from Actions -> release -> Run workflow, or dispatch `branch-build` with 
 
 - 2026-12-20: rebuild after the source moved to 0.1.1 (licence relay client, vendor key for the deployed relay).
 - 2026-12-20: rebuild 0.1.1 after the Windows path fix in tests/run.mjs.
+- 2026-12-20: rebuild 0.1.1 after the green-run exit fix in tests/run.mjs.
