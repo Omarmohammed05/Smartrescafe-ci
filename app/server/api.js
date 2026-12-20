@@ -25,6 +25,9 @@ function permFor(method, p) {
   if (p.startsWith('/api/closings')) return write ? 'closing' : 'reports';
   if (p.startsWith('/api/profit')) return 'profit';
   if (p.startsWith('/api/customers')) return 'customers';
+  if (p.startsWith('/api/dashboard')) return null;
+  if (p.startsWith('/api/complaints')) return 'customers';
+  if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
   if (p.startsWith('/api/suppliers') || p.startsWith('/api/purchases')) return 'purchases';
@@ -75,7 +78,9 @@ function recalc(db, orderId) {
   const subtotal = r2(items.reduce((s, i) => s + Number(i.line_total || 0), 0));
   const discount = r2(o.discount_pct ? subtotal * o.discount_pct / 100 : o.discount);
   const base = Math.max(0, r2(subtotal - discount));
-  const service_total = r2(base * (o.service_rate || 0) / 100);
+  // service is charged on a sit-down order; takeaway, pickup and delivery pay for their own extras
+  const serviceRate = o.type === 'dine_in' ? (o.service_rate || 0) : 0;
+  const service_total = r2(base * serviceRate / 100);
   const tax_total = r2((base + service_total) * (o.tax_rate || 0) / 100);
   const total = r2(base + service_total + tax_total + Number(o.delivery_fee || 0));
   db.prepare('UPDATE orders SET subtotal=?, discount=?, service_total=?, tax_total=?, total=? WHERE id=?')
@@ -381,6 +386,16 @@ function createServer(opts = {}) {
         const orderId = Number(m[1]);
         const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
         if (!o) return json(res, 404, { error: 'الطلب مش موجود' });
+        if (b.type !== undefined) {
+          const t = String(b.type);
+          if (!['dine_in', 'takeaway', 'delivery', 'pickup'].includes(t)) return json(res, 400, { error: 'نوع الطلب مش معروف' });
+          db.prepare('UPDATE orders SET type=? WHERE id=?').run(t, orderId);
+          // leaving the hall frees the table, so the floor plan cannot show a ghost
+          if (t !== 'dine_in' && o.table_id) {
+            db.prepare("UPDATE tables SET status='free', current_order_id=NULL WHERE id=?").run(o.table_id);
+            db.prepare('UPDATE orders SET table_id=NULL WHERE id=?').run(orderId);
+          }
+        }
         if (b.customerId !== undefined) db.prepare('UPDATE orders SET customer_id=? WHERE id=?').run(b.customerId || null, orderId);
         if (b.guests !== undefined) db.prepare('UPDATE orders SET guests=? WHERE id=?').run(Number(b.guests) || 1, orderId);
         if (b.notes !== undefined) db.prepare('UPDATE orders SET notes=? WHERE id=?').run(b.notes, orderId);
@@ -422,8 +437,23 @@ function createServer(opts = {}) {
           if (b.qty != null) {
             const qty = Number(b.qty);
             if (qty <= 0) db.prepare("UPDATE order_items SET status='void', void_reason=? WHERE id=?").run(b.reason || 'حذف', id);
-            else db.prepare('UPDATE order_items SET qty=?, line_subtotal=?, line_total=? WHERE id=?')
-              .run(qty, r2(row.unit_price * qty), r2(row.unit_price * qty), id);
+            else {
+              const disc = Number(row.discount || 0);
+              db.prepare('UPDATE order_items SET qty=?, line_subtotal=?, line_total=? WHERE id=?')
+                .run(qty, r2(row.unit_price * qty), r2(Math.max(0, row.unit_price * qty - disc)), id);
+            }
+          }
+          if (b.unit_price != null) {
+            const unit = r2(Math.max(0, Number(b.unit_price)));
+            const disc = Number(row.discount || 0);
+            db.prepare('UPDATE order_items SET unit_price=?, line_subtotal=?, line_total=? WHERE id=?')
+              .run(unit, r2(unit * Number(row.qty)), r2(Math.max(0, unit * Number(row.qty) - disc)), id);
+          }
+          if (b.discount != null) {
+            const unit = r2(Number(row.unit_price));
+            const disc = r2(Math.max(0, Math.min(Number(b.discount), unit * Number(row.qty))));
+            db.prepare('UPDATE order_items SET discount=?, line_total=? WHERE id=?')
+              .run(disc, r2(unit * Number(row.qty) - disc), id);
           }
           if (b.notes != null) db.prepare('UPDATE order_items SET notes=? WHERE id=?').run(b.notes, id);
           recalc(db, row.order_id);
@@ -1089,6 +1119,109 @@ function createServer(opts = {}) {
         }
         audit(db, user.id, 'closing', 'closing', id, { expected, counted });
         return json(res, 200, { closing: { id, data } });
+      }
+
+      // ---------------------------------------------------------------- home dashboard
+      if (p === '/api/dashboard' && req.method === 'GET') {
+        const day = nowLocal().slice(0, 10);
+        const from = day + ' 00:00:00', to = day + ' 23:59:59';
+        const one = (sql, ...a) => db.prepare(sql).get(...a).c || 0;
+        const sum = (sql, ...a) => r2(db.prepare(sql).get(...a).s || 0);
+        const openShift = db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
+        return json(res, 200, {
+          day,
+          counts: {
+            unpaid: one("SELECT COUNT(*) c FROM orders WHERE status='open'"),
+            pending: one("SELECT COUNT(*) c FROM orders WHERE status='held'"),
+            deleted: one("SELECT COUNT(*) c FROM orders WHERE status='void' AND created_at BETWEEN ? AND ?", from, to),
+            complaints: one("SELECT COUNT(*) c FROM complaints WHERE status='open'"),
+            new_customers: one("SELECT COUNT(*) c FROM customers WHERE substr(created_at,1,10)=?", day),
+            riders: one(`SELECT COUNT(*) c FROM drivers d WHERE d.active=1 AND NOT EXISTS (
+              SELECT 1 FROM orders o WHERE o.driver_id=d.id AND o.status IN ('open','held'))`),
+          },
+          today: {
+            sales: sum("SELECT COALESCE(SUM(total),0) s FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?", from, to),
+            cash: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='cash' AND p.created_at BETWEEN ? AND ?", from, to),
+            credit: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='credit' AND p.created_at BETWEEN ? AND ?", from, to),
+            credit_settled: sum("SELECT COALESCE(SUM(-m.amount),0) s FROM customer_moves m WHERE m.kind='credit' AND m.amount<0 AND m.at BETWEEN ? AND ?", from, to),
+            purchases: sum("SELECT COALESCE(SUM(total),0) s FROM purchases WHERE at BETWEEN ? AND ?", from, to),
+            expenses: sum("SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE at BETWEEN ? AND ?", from, to),
+            orders: one("SELECT COUNT(*) c FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?", from, to),
+            shifts_closed: one("SELECT COUNT(*) c FROM shifts WHERE status='closed' AND closed_at BETWEEN ? AND ?", from, to),
+            shift_open: openShift ? { id: openShift.id, at: openShift.opened_at, opening_cash: Number(openShift.opening_cash) } : null,
+          },
+        });
+      }
+      if (p === '/api/dashboard/list' && req.method === 'GET') {
+        const of = url.searchParams.get('of');
+        const day = nowLocal().slice(0, 10);
+        const from = day + ' 00:00:00', to = day + ' 23:59:59';
+        if (of === 'unpaid' || of === 'pending' || of === 'deleted') {
+          const status = of === 'unpaid' ? 'open' : of === 'pending' ? 'held' : 'void';
+          const rows = db.prepare(`SELECT o.id,o.number,o.type,o.total,o.created_at,o.status,t.name table_name, c.name customer_name
+            FROM orders o LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN customers c ON c.id=o.customer_id
+            WHERE o.status=? ${of === 'deleted' ? 'AND o.created_at BETWEEN ? AND ?' : ''}
+            ORDER BY o.id DESC LIMIT 200`).all(...(of === 'deleted' ? [status, from, to] : [status]));
+          return json(res, 200, { of, rows });
+        }
+        if (of === 'complaints') {
+          return json(res, 200, { of, rows: db.prepare('SELECT * FROM complaints ORDER BY id DESC LIMIT 200').all() });
+        }
+        if (of === 'new_customers') {
+          return json(res, 200, { of, rows: db.prepare('SELECT * FROM customers WHERE substr(created_at,1,10)=? ORDER BY id DESC').all(day) });
+        }
+        if (of === 'riders') {
+          return json(res, 200, { of, rows: db.prepare(`SELECT d.*, z.name zone_name FROM drivers d LEFT JOIN zones z ON z.id=d.zone_id
+            WHERE d.active=1 AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.driver_id=d.id AND o.status IN ('open','held')) ORDER BY d.name`).all() });
+        }
+        return json(res, 400, { error: 'قائمة غير معروفة' });
+      }
+
+      // ---------------------------------------------------------------- complaints
+      if (p === '/api/complaints') {
+        if (req.method === 'GET') return json(res, 200, { complaints: db.prepare('SELECT * FROM complaints ORDER BY id DESC LIMIT 200').all() });
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          if (!b.text) return json(res, 400, { error: 'اكتب الشكوى' });
+          const id = db.prepare('INSERT INTO complaints(at,customer_id,order_id,name,phone,text,user_id) VALUES(?,?,?,?,?,?,?)')
+            .run(nowLocal(), b.customer_id || null, b.order_id || null, b.name || null, b.phone || null, b.text, user.id).lastInsertRowid;
+          audit(db, user.id, 'complaint_create', 'complaint', id, {});
+          return json(res, 200, { complaint: db.prepare('SELECT * FROM complaints WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/complaints\/(\d+)$/))) {
+        const id = Number(m[1]);
+        if (req.method === 'PATCH') {
+          const b = await readBody(req);
+          const sets = []; const vals = [];
+          for (const f of ['text', 'status', 'resolution', 'name', 'phone']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+          if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });
+          vals.push(id);
+          db.prepare(`UPDATE complaints SET ${sets.join(',')} WHERE id=?`).run(...vals);
+          return json(res, 200, { complaint: db.prepare('SELECT * FROM complaints WHERE id=?').get(id) });
+        }
+        if (req.method === 'DELETE') { db.prepare('DELETE FROM complaints WHERE id=?').run(id); return json(res, 200, { ok: true }); }
+      }
+
+      // ---------------------------------------------------------------- cash expenses
+      if (p === '/api/expenses') {
+        if (req.method === 'GET') {
+          const day = url.searchParams.get('date') || nowLocal().slice(0, 10);
+          const rows = db.prepare('SELECT * FROM expenses WHERE substr(at,1,10)=? ORDER BY id DESC').all(day);
+          return json(res, 200, { date: day, expenses: rows, total: r2(rows.reduce((a, x) => a + Number(x.amount), 0)) });
+        }
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          if (!Number(b.amount)) return json(res, 400, { error: 'اكتب المبلغ' });
+          const shift = db.prepare("SELECT id FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
+          const id = db.prepare('INSERT INTO expenses(at,category,amount,note,user_id,shift_id) VALUES(?,?,?,?,?,?)')
+            .run(nowLocal(), b.category || 'مصروف', r2(b.amount), b.note || null, user.id, shift ? shift.id : null).lastInsertRowid;
+          return json(res, 200, { expense: db.prepare('SELECT * FROM expenses WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/expenses\/(\d+)$/)) && req.method === 'DELETE') {
+        db.prepare('DELETE FROM expenses WHERE id=?').run(Number(m[1]));
+        return json(res, 200, { ok: true });
       }
 
       // ---------------------------------------------------------------- customers: detail, moves, delete

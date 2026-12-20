@@ -30,6 +30,8 @@ function migrate(db) {
   if (!cols('orders').includes('zone_id')) db.exec('ALTER TABLE orders ADD COLUMN zone_id INTEGER');
   if (!cols('orders').includes('driver_id')) db.exec('ALTER TABLE orders ADD COLUMN driver_id INTEGER');
   if (!cols('users').includes('role_id')) db.exec('ALTER TABLE users ADD COLUMN role_id INTEGER');
+  // a line can carry its own discount and a typed price, so the number pad can change either
+  if (!cols('order_items').includes('discount')) db.exec('ALTER TABLE order_items ADD COLUMN discount REAL NOT NULL DEFAULT 0');
   // the payments check has to grow to accept a loyalty-points line, so rebuild the table
   const paySql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").get();
   if (paySql && !paySql.sql.includes("'points'")) {

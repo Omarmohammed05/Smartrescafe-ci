@@ -182,7 +182,7 @@ async function screenLogin() {
       const r = await api('/login', { method: 'POST', body: { userId: sel.id, pin: $('#pin').value } });
       S.token = r.token; S.user = r.user;
       sessionStorage.setItem('srcf_token', r.token);
-      await boot(); go('#/tables');
+      await boot(); go('#/home');
     } catch (e) { $('#err').textContent = e.message; }
   };
   $('#go').onclick = submit;
@@ -202,6 +202,7 @@ async function boot() {
 
 function sidebarItems() {
   const items = [
+    { href: '#/home', icon: ICON.reports, label: 'الرئيسية' },
     { href: '#/tables', icon: ICON.tables, label: 'الطاولات', badge: S.boot && S.boot.openOrders, perm: 'tables' },
     { href: '#/orders', icon: ICON.orders, label: 'الطلبات المفتوحة', perm: 'orders' },
     { href: '#/pos', icon: ICON.cashier, label: 'كاشير سريع', perm: 'pos' },
@@ -559,13 +560,18 @@ async function screenPos() {
       افتح طلب من الطاولات أو ابدأ طلب تيك أواي.</div></div></div>`, '#/pos');
     return;
   }
-  const [menu, orderData] = await Promise.all([api('/menu'), api('/orders/' + S.order.id)]);
+  const [menu, orderData, openList] = await Promise.all([api('/menu'), api('/orders/' + S.order.id), api('/orders-list')]);
   const order = orderData.order;
   S.order = order;
   if (!S.sel) S.sel = new Set();
   const cats = menu.categories;
   const cat = S.cat || (cats[0] && cats[0].id);
   const items = (cats.find((c) => c.id === cat) || { items: [] }).items;
+  const typeAr = { dine_in: 'صالة', takeaway: 'تيك اواي', delivery: 'دليفري', pickup: 'استلام' };
+  const minutesSince = (ts) => {
+    const t = Date.parse(String(ts || '').replace(' ', 'T'));
+    return Number.isFinite(t) ? Math.max(0, Math.round((Date.now() - t) / 60000)) : 0;
+  };
   const html = `
   <div class="strip">
     <span class="stat">${order.table_name ? esc(order.table_name) : order.type === 'takeaway' ? 'تيك أواي' : 'طلب'}</span>
@@ -574,6 +580,16 @@ async function screenPos() {
     <div class="spacer"></div>
     ${order.type === 'delivery' ? `<button class="btn ghost" data-act="delivery">${ICON.cart} ${order.zone_name ? esc(order.zone_name) + ' · ' + money(order.delivery_fee) : 'توصيل'}</button>` : ''}
     <button class="btn ghost" data-act="back">${ICON.back} رجوع للطاولات</button>
+  </div>
+  <div class="typebar">
+    ${[['dine_in', 'صالة'], ['takeaway', 'تيك اواي'], ['delivery', 'دليفري']].map(([k, l]) => `<button class="ttab ${order.type === k ? 'active' : ''}" data-type="${k}">${l}</button>`).join('')}
+    <span class="tinfo">${order.type === 'dine_in'
+    ? (order.table_name ? `طاولة ${esc(order.table_name)} · ${order.guests} أفراد` : 'من غير طاولة')
+    : order.type === 'delivery'
+      ? `${esc(order.zone_name || 'بدون منطقة')} · توصيل ${money(order.delivery_fee)}${order.driver_name ? ' · ' + esc(order.driver_name) : ''}`
+      : 'خدمة الصالة مش بتتحسب على النوع ده'}</span>
+    <div class="spacer"></div>
+    <span class="tinfo">خدمة ${order.type === 'dine_in' ? order.service_rate + '%' : '0%'} · ضريبة ${order.tax_rate}%</span>
   </div>
   <div class="pos">
     <div class="center">
@@ -600,9 +616,6 @@ async function screenPos() {
         <div class="line"><span>ضريبة ${order.tax_rate}%</span><b>${money(order.tax_total)}</b></div>
       </div>
       <div class="grand"><span>الإجمالي</span><b>${money(order.total)}</b></div>
-      <div class="keypad">
-        ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0, '00', '.'].map((k) => `<button data-key="${k}">${k}</button>`).join('')}
-      </div>
       <div class="actions">
         <button class="btn green wide" data-act="pay">${ICON.pay} دفع</button>
         <button class="btn lime" data-act="send">${ICON.send} للمطبخ</button>
@@ -613,6 +626,26 @@ async function screenPos() {
         <button class="btn ghost" data-act="discount">${ICON.settings} خصم</button>
         <button class="btn ghost" data-act="hold">${ICON.clock} تعليق</button>
         <button class="btn ghost wide" data-act="receipt">معاينة الفاتورة</button>
+      </div>
+      <div class="pad-disp" id="pad-disp">0</div>
+      <div class="keypad">
+        ${[1, 2, 3, 4, 5, 6, 7, 8, 9, 0, '00', '.'].map((k) => `<button data-key="${k}">${k}</button>`).join('')}
+        <button data-pad="clear" style="grid-column:span 3;background:#FDE7E8;border-color:#F0B4B8">مسح</button>
+      </div>
+      <div class="pad-actions">
+        <button class="btn ghost" data-apply="qty">كمية</button>
+        <button class="btn ghost" data-apply="price">سعر</button>
+        <button class="btn ghost" data-apply="disc">خصم</button>
+      </div>
+    </div>
+    <div class="now">
+      <div class="now-h">طلبات حالية <b>${openList.orders.length}</b></div>
+      <div class="now-list">
+        ${openList.orders.length ? openList.orders.map((o) => `<div class="now-row ${o.id === order.id ? 'active' : ''}" data-open="${o.id}">
+          <div class="l1"><b>#${esc(o.number)}</b><span class="t">${typeAr[o.type] || o.type}</span></div>
+          <div class="l2"><span>${money(o.total)}</span><span class="mins">${minutesSince(o.created_at)} د</span></div>
+          <div class="l3">${o.status === 'held' ? 'معلّق' : 'مفتوح'}${o.table_name ? ' · ' + esc(o.table_name) : ''}</div>
+        </div>`).join('') : '<div class="empty">مفيش طلبات تانية</div>'}
       </div>
     </div>
   </div>`;
@@ -637,6 +670,44 @@ async function screenPos() {
       },
     });
   };
+  document.querySelectorAll('[data-type]').forEach((b) => b.onclick = async () => {
+    if (b.dataset.type === order.type) return;
+    S.order = (await api('/orders/' + order.id, { method: 'PATCH', body: { type: b.dataset.type } })).order;
+    toast('نوع الطلب اتغير لـ ' + typeAr[b.dataset.type]);
+    screenPos();
+  });
+  document.querySelectorAll('[data-open]').forEach((r) => r.onclick = async () => {
+    S.order = (await api('/orders/' + r.dataset.open)).order;
+    screenPos();
+  });
+
+  // the number pad types into a display, then one of three keys applies it to the picked lines
+  const padDisp = document.querySelector('#pad-disp');
+  let pad = '';
+  const drawPad = () => { padDisp.textContent = pad || '0'; };
+  document.querySelectorAll('[data-key]').forEach((b) => b.onclick = () => {
+    if (pad.length > 9) return;
+    pad += b.dataset.key;
+    drawPad();
+  });
+  const padClear = document.querySelector('[data-pad="clear"]');
+  if (padClear) padClear.onclick = () => { pad = ''; drawPad(); };
+  document.querySelectorAll('[data-apply]').forEach((b) => b.onclick = async () => {
+    const kind = b.dataset.apply;
+    const value = Number(pad || 0);
+    const ids = [...S.sel].filter((id) => order.items.some((i) => i.id === id && i.status !== 'void'));
+    if (!ids.length) { toast('اختار سطر الأول', true); return; }
+    if (kind !== 'disc' && !(value > 0)) { toast('اكتب رقم', true); return; }
+    for (const id of ids) {
+      const body = kind === 'qty' ? { qty: value } : kind === 'price' ? { unit_price: value } : { discount: value };
+      const r = await api('/order-items/' + id, { method: 'PATCH', body });
+      S.order = r.order;
+    }
+    pad = ''; drawPad();
+    toast(kind === 'qty' ? 'الكمية اتظبطت' : kind === 'price' ? 'السعر اتظبط' : 'الخصم اتحط');
+    screenPos();
+  });
+
   document.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = Number(b.dataset.cat); screenPos(); });
   const addItem = async (itemId, modifiers, note) => {
     const r = await api('/orders/' + order.id + '/items', { method: 'POST', body: { itemId, qty: 1, modifiers, notes: note } });
@@ -1342,6 +1413,99 @@ async function screenPurchases() {
   });
 }
 
+// ------------------------------------------------------------------ home dashboard
+async function screenHome() {
+  const d = await api('/dashboard');
+  const filter = S.homeFilter || null;
+  const list = filter ? await api('/dashboard/list?of=' + filter) : null;
+  const c = d.counts, t = d.today;
+  const card = (key, label, value, color) => `<button class="dash" data-filter="${key}" style="${filter === key ? 'outline:3px solid #F2C230' : ''}">
+    <span>${label}</span><b style="color:${color}">${value}</b></button>`;
+  const typeAr = { dine_in: 'صالة', takeaway: 'تيك اواي', delivery: 'دليفري', pickup: 'استلام' };
+  const listTitle = { unpaid: 'طلبات غير مدفوعة', pending: 'طلبات معلّقة', deleted: 'طلبات محذوفة النهاردة', complaints: 'شكاوى مفتوحة', new_customers: 'عملاء جدد النهاردة', riders: 'درايفرز متاحين' };
+  const rows = () => {
+    if (!list) return '';
+    if (!list.rows.length) return '<div class="empty">مفيش حاجة في القائمة دي</div>';
+    if (filter === 'complaints') return list.rows.map((r) => `<div class="kv" data-entity="complaint:${r.id}"><span><b>${esc(r.name || 'بدون اسم')}</b> · ${esc((r.at || '').slice(0, 16))}<br><span style="color:#6B7280;font-size:11.5px">${esc(r.text)}</span></span>
+      <b style="color:${r.status === 'open' ? '#D8232B' : '#2E9E5B'}">${r.status === 'open' ? 'مفتوحة' : 'اتقفلت'}</b></div>`).join('');
+    if (filter === 'new_customers') return list.rows.map((r) => `<div class="kv" data-entity="customer:${r.id}"><span><b>${esc(r.name || 'بدون اسم')}</b> · ${esc(r.phone || '')}</span><b>${r.points} نقطة</b></div>`).join('');
+    if (filter === 'riders') return list.rows.map((r) => `<div class="kv" data-entity="driver:${r.id}"><span><b>${esc(r.name)}</b> · ${esc(r.phone || '')}</span><span>${esc(r.zone_name || 'كل المناطق')}</span></div>`).join('');
+    return list.rows.map((r) => `<div class="kv" data-entity="order:${r.id}" style="cursor:pointer"><span><b>#${esc(r.number)}</b> · ${esc(r.customer_name || r.table_name || typeAr[r.type] || r.type)}<br>
+      <span style="color:#6B7280;font-size:11.5px">${esc((r.created_at || '').slice(0, 16))} · ${esc(typeAr[r.type] || r.type)}</span></span><b>${money(r.total)}</b></div>`).join('');
+  };
+  const html = `<div class="strip"><span class="stat">النهارده <b>${esc(d.day)}</b></span>
+    <span class="stat">فواتير <b>${t.orders}</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="refresh">${ICON.orders} تحديث</button>
+    <button class="btn lime" data-act="new-expense">${ICON.plus} مصروف نقدي</button>
+    <button class="btn ghost" data-act="new-complaint">${ICON.plus} شكوى</button>
+  </div>
+  <div class="page">
+    <div class="dash-grid">
+      ${card('unpaid', 'غير مدفوعة', c.unpaid, '#1F2430')}
+      ${card('pending', 'معلّقة', c.pending, '#484283')}
+      ${card('deleted', 'محذوفة', c.deleted, '#D8232B')}
+      ${card('complaints', 'شكاوى', c.complaints, '#D8232B')}
+      ${card('new_customers', 'عملاء جدد', c.new_customers, '#2E9E5B')}
+      ${card('riders', 'درايفرز متاحين', c.riders, '#2E9E5B')}
+    </div>
+    <div class="grid2" style="margin-top:12px">
+      <div class="panel"><h3>حركة النهاردة</h3>
+        <div class="kv"><span>مبيعات محصّلة</span><b>${money(t.sales)}</b></div>
+        <div class="kv"><span>كاش في الدرج</span><b>${money(t.cash)}</b></div>
+        <div class="kv"><span>بيع آجل</span><b style="color:#D8232B">${money(t.credit)}</b></div>
+        <div class="kv"><span>تحصيل من الآجل</span><b style="color:#2E9E5B">${money(t.credit_settled)}</b></div>
+        <div class="kv"><span>مشتريات</span><b>${money(t.purchases)}</b></div>
+        <div class="kv"><span>مصروف نقدي</span><b style="color:#D8232B">${money(t.expenses)}</b></div>
+      </div>
+      <div class="panel"><h3>الوردية</h3>
+        ${t.shift_open
+    ? `<div class="kv"><span>وردية مفتوحة من</span><b>${esc((t.shift_open.at || '').slice(11, 16))}</b></div>
+             <div class="kv"><span>نقدية افتتاحية</span><b>${money(t.shift_open.opening_cash)}</b></div>`
+    : '<div class="kv"><span>الوردية</span><b style="color:#D8232B">مقفولة</b></div>'}
+        <div class="kv"><span>ورديات مقفولة النهاردة</span><b>${t.shifts_closed}</b></div>
+        <div style="padding:10px;display:flex;gap:6px">
+          ${t.shift_open ? '<button class="btn ghost" data-act="close-shift">إغلاق الوردية</button>' : '<button class="btn green" data-act="open-shift">فتح وردية</button>'}
+          <button class="btn ghost" data-act="reports">التقارير</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel" style="margin-top:12px"><h3>${filter ? esc(listTitle[filter] || '') : 'اختار عدّاد من فوق تشوف قائمته'}</h3>
+      ${rows()}
+    </div>
+  </div>`;
+  mountShell(html, '#/home');
+  document.querySelector('[data-act="refresh"]').onclick = () => screenHome();
+  document.querySelector('[data-act="reports"]').onclick = () => go('#/reports');
+  document.querySelectorAll('[data-filter]').forEach((b) => b.onclick = () => {
+    S.homeFilter = S.homeFilter === b.dataset.filter ? null : b.dataset.filter;
+    screenHome();
+  });
+  document.querySelectorAll('[data-entity^="order:"]').forEach((r) => r.onclick = async () => {
+    S.order = (await api('/orders/' + r.dataset.entity.split(':')[1])).order;
+    go('#/pos');
+  });
+  document.querySelector('[data-act="new-expense"]').onclick = () => formModal({
+    title: 'مصروف نقدي',
+    fields: [{ key: 'amount', label: 'المبلغ', type: 'number' }, { key: 'category', label: 'النوع' }, { key: 'note', label: 'ملاحظات' }],
+    values: { category: 'مصروف' },
+    onSubmit: async (v) => { await api('/expenses', { method: 'POST', body: v }); toast('المصروف اتسجل'); screenHome(); },
+  });
+  document.querySelector('[data-act="new-complaint"]').onclick = () => formModal({
+    title: 'شكوى جديدة',
+    fields: [{ key: 'name', label: 'اسم العميل' }, { key: 'phone', label: 'التليفون' }, { key: 'text', label: 'الشكوى', type: 'textarea' }],
+    values: {},
+    onSubmit: async (v) => { await api('/complaints', { method: 'POST', body: v }); toast('الشكوى اتسجلت'); screenHome(); },
+  });
+  const os = document.querySelector('[data-act="open-shift"]');
+  if (os) os.onclick = () => formModal({
+    title: 'فتح وردية', fields: [{ key: 'openingCash', label: 'النقدية الافتتاحية', type: 'number' }], values: { openingCash: 0 },
+    onSubmit: async (v) => { await api('/shifts/open', { method: 'POST', body: v }); await boot(); toast('الوردية اتفتحت'); screenHome(); },
+  });
+  const cs = document.querySelector('[data-act="close-shift"]');
+  if (cs) cs.onclick = () => go('#/reports');
+}
+
 // ------------------------------------------------------------------ customers & loyalty
 async function screenCustomers() {
   const q = S.custQuery || '';
@@ -1885,6 +2049,7 @@ async function go(hash) {
   const mr = $('#modal-root'); if (mr) mr.innerHTML = '';
   const cr = $('#menu-root'); if (cr) cr.innerHTML = '';
   try {
+    if (hash.startsWith('#/home')) return await screenHome();
     if (hash.startsWith('#/tables')) return await screenTables();
     if (hash.startsWith('#/orders')) return await screenOrders();
     if (hash.startsWith('#/pos')) return await screenPos();
@@ -1903,7 +2068,7 @@ async function go(hash) {
     if (hash.startsWith('#/delivery')) return await screenDelivery();
     if (hash.startsWith('#/roles')) return await screenRoles();
     if (hash.startsWith('#/settings')) return await screenSettings();
-    return await screenTables();
+    return await screenHome();
   } catch (e) {
     if (e.status === 401) { S.token = null; sessionStorage.removeItem('srcf_token'); return screenLogin(); }
     if (e.status === 403) {
@@ -1920,9 +2085,9 @@ async function go(hash) {
   }
 }
 
-window.addEventListener('hashchange', () => go(location.hash || '#/tables'));
+window.addEventListener('hashchange', () => go(location.hash || '#/home'));
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'F1') { e.preventDefault(); go('#/tables'); }
+  if (e.key === 'F1') { e.preventDefault(); go('#/home'); }
   if (e.key === 'F2') { e.preventDefault(); go('#/pos'); }
   if (e.key === 'F3' && S.order) { e.preventDefault(); payModal(); }
   if (e.key === 'F4' && S.order) { e.preventDefault(); api('/orders/' + S.order.id + '/print', { method: 'POST' }).then(toastPrint); }
@@ -1933,7 +2098,7 @@ window.addEventListener('keydown', (e) => {
   if (urlToken) { S.token = urlToken; sessionStorage.setItem('srcf_token', urlToken); }
   else S.token = sessionStorage.getItem('srcf_token');
   if (S.token) {
-    try { await boot(); return go(location.hash || '#/tables'); } catch { S.token = null; sessionStorage.removeItem('srcf_token'); }
+    try { await boot(); return go(location.hash || '#/home'); } catch { S.token = null; sessionStorage.removeItem('srcf_token'); }
   }
   screenLogin();
 })();

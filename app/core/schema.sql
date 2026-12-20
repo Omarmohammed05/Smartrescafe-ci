@@ -173,3 +173,11 @@ CREATE INDEX IF NOT EXISTS reservations_at ON reservations(at, status);
 CREATE TABLE IF NOT EXISTS roles (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
   perms TEXT NOT NULL DEFAULT '[]', builtin INTEGER NOT NULL DEFAULT 0);
+
+-- ---- complaints register (home dashboard counter) ------------------------------
+CREATE TABLE IF NOT EXISTS complaints (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, customer_id INTEGER, order_id INTEGER,
+  name TEXT, phone TEXT, text TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
+  resolution TEXT, user_id INTEGER);
+CREATE INDEX IF NOT EXISTS complaints_status ON complaints(status, at);

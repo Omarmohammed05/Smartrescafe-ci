@@ -109,7 +109,7 @@ input,select,textarea{font-family:inherit;font-size:inherit}
 .ttile.legend-free{background:#FBFBFD}
 
 /* ---------- POS screen ---------- */
-.pos{flex:1;display:grid;grid-template-columns:1fr 300px 252px;gap:0;overflow:hidden;background:var(--navy)}
+.pos{flex:1;display:grid;grid-template-columns:1fr 300px 252px 214px;gap:0;overflow:hidden;background:var(--navy)}
 .pos .center{display:flex;flex-direction:column;overflow:hidden;border-inline-end:1px solid #1A1539}
 .cats{display:flex;gap:4px;padding:8px;background:#241E4A;overflow:auto}
 .cats button{padding:6px 12px;border-radius:6px;background:#3B3C58;color:#E6E6F2;font-weight:700;font-size:12px;white-space:nowrap;border:1px solid #4A4B6A}
@@ -239,3 +239,31 @@ input,select,textarea{font-family:inherit;font-size:inherit}
 /* brief highlight when a panel needs the eye (closing result, saved record) */
 @keyframes flashPulse { 0% { box-shadow: 0 0 0 0 rgba(72,66,131,0); } 25% { box-shadow: 0 0 0 3px rgba(72,66,131,.45); } 100% { box-shadow: 0 0 0 0 rgba(72,66,131,0); } }
 .flash { animation: flashPulse 1.8s ease-out 1; }
+
+/* ---- home dashboard + the sale screen's type bar, number pad and live orders ---- */
+.dash-grid{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.dash{background:#fff;border:1px solid #D9DCE6;border-radius:10px;padding:12px 10px;text-align:start;box-shadow:var(--shadow);cursor:pointer}
+.dash span{display:block;font-size:11.5px;color:#5B6172;font-weight:700}
+.dash b{display:block;font-size:26px;font-weight:900;margin-top:4px;font-variant-numeric:tabular-nums}
+.dash:hover{border-color:#F2C230}
+.typebar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:var(--navy-2,#241E4B);border-bottom:1px solid #1A1539}
+.typebar .ttab{background:#2E2757;color:#CFC7EE;border:1px solid #3C3470;border-radius:7px;padding:6px 14px;font-weight:800;font-size:12.5px;cursor:pointer}
+.typebar .ttab.active{background:var(--amber,#F2C230);color:#1F2430;border-color:#F2C230}
+.typebar .tinfo{color:#A9A0CF;font-size:11.5px;font-weight:700}
+.typebar .spacer{flex:1}
+.pad-disp{margin:6px 8px 0;background:#fff;border:2px solid #1F2430;border-radius:7px;padding:6px 10px;text-align:end;
+  font-weight:900;font-size:18px;font-variant-numeric:tabular-nums;direction:ltr}
+.pad-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:6px 8px 0}
+.pad-actions .btn{justify-content:center;padding:8px 4px;font-size:12px}
+.pos .now{border-inline-start:1px solid #1A1539;background:#211C46;display:flex;flex-direction:column;overflow:hidden}
+.now-h{padding:8px 10px;color:#fff;font-size:12.5px;font-weight:800;border-bottom:1px solid #1A1539;display:flex;justify-content:space-between}
+.now-h b{color:var(--amber,#F2C230)}
+.now-list{overflow:auto;padding:6px}
+.now-row{background:#2B2456;border:1px solid #3A3168;border-radius:8px;padding:6px 8px;margin-bottom:6px;cursor:pointer;color:#E7E2F7}
+.now-row.active{outline:2px solid var(--amber,#F2C230)}
+.now-row .l1{display:flex;justify-content:space-between;font-size:12px;font-weight:800}
+.now-row .l2{display:flex;justify-content:space-between;font-size:11.5px;color:#CFC7EE;margin-top:2px}
+.now-row .l3{font-size:10.5px;color:#A9A0CF;margin-top:2px}
+.now-row .mins{color:#F2C230;font-weight:800}
+
+.pos .summary{overflow:auto}
