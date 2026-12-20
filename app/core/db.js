@@ -38,6 +38,15 @@ function migrate(db) {
   // multi-device: every session belongs to the device that opened it, so one device can be
   // signed out without touching the till next to it
   if (!cols('sessions').includes('device_id')) db.exec('ALTER TABLE sessions ADD COLUMN device_id INTEGER');
+  // the built-in kitchen role gains the inventory screen so the kitchen can knock off what it
+  // used; a shop's own edit of that role is left alone
+  try {
+    const k = db.prepare("SELECT * FROM roles WHERE name='kitchen' AND builtin=1").get();
+    if (k) {
+      const perms = JSON.parse(k.perms);
+      if (!perms.includes('stock')) db.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify([...perms, 'stock']), k.id);
+    }
+  } catch { /* roles table not there yet on a brand new file */ }
   // the payments check has to grow to accept a loyalty-points line, so rebuild the table
   const paySql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").get();
   if (paySql && !paySql.sql.includes("'points'")) {
@@ -75,7 +84,8 @@ const DEFAULT_ROLES = {
   manager: ALL_PERMS.filter((k) => k !== 'license'),
   cashier: ['pos', 'tables', 'orders', 'customers', 'delivery', 'reservations', 'discount', 'closing'],
   waiter: ['pos', 'tables', 'orders', 'customers', 'reservations'],
-  kitchen: ['kitchen', 'orders'],
+  // the kitchen device needs its tickets and the inventory it draws down, nothing else
+  kitchen: ['kitchen', 'orders', 'stock'],
 };
 
 function seedRoles(db) {

@@ -672,7 +672,8 @@ async function screenPos() {
       <div class="rows" id="rows">${order.items.length ? order.items.map((i) => `
         <div class="row ${i.status === 'void' ? 'void' : ''} ${S.sel && S.sel.has(i.id) ? 'sel' : ''}" data-line="${i.id}" data-entity="line:${i.id}">
           <span class="q">${i.qty}</span>
-          <span><span>${esc(i.name)}</span>${i.modifiers.length ? `<span class="mods">${i.modifiers.map((m) => esc(m.name)).join(' + ')}</span>` : ''}${i.notes ? `<span class="mods">${esc(i.notes)}</span>` : ''}</span>
+          <span><span>${esc(i.name)}</span>${i.modifiers.length ? `<span class="mods">${i.modifiers.map((m) => esc(m.name)).join(' + ')}</span>` : ''}${i.notes ? `<span class="mods">${esc(i.notes)}</span>` : ''}
+            <span class="kstat" data-kstat="${i.id}">${KITCHEN_AR[i.status] || ''}</span></span>
           <span>${money(i.unit_price)}</span>
           <span class="t">${money(i.line_total)}</span>
           <span class="x" data-del="${i.id}">×</span>
@@ -778,6 +779,20 @@ async function screenPos() {
   });
 
   document.querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { S.cat = Number(b.dataset.cat); screenPos(); });
+  // the kitchen sets a status on another device; the counter shows it without a reload, and
+  // only the chips are touched so the number pad and the selection stay where they are
+  if (S.posTimer) clearInterval(S.posTimer);
+  S.posTimer = setInterval(async () => {
+    if (!location.hash.startsWith('#/order/') && !location.hash.startsWith('#/pos')) { clearInterval(S.posTimer); S.posTimer = null; return; }
+    if (document.querySelector('.overlay')) return;
+    try {
+      const fresh = (await api('/orders/' + order.id)).order;
+      (fresh.items || []).forEach((it) => {
+        const chip = document.querySelector(`[data-kstat="${it.id}"]`);
+        if (chip && chip.textContent !== (KITCHEN_AR[it.status] || '')) chip.textContent = KITCHEN_AR[it.status] || '';
+      });
+    } catch { /* offline: the next action will say so */ }
+  }, 4000);
   const addItem = async (itemId, modifiers, note) => {
     const r = await api('/orders/' + order.id + '/items', { method: 'POST', body: { itemId, qty: 1, modifiers, notes: note } });
     S.order = r.order; screenPos();
@@ -1129,10 +1144,47 @@ async function screenLicense() {
 }
 
 // ------------------------------------------------------------------ kitchen
+// ------------------------------------------------------------------ kitchen device
+// The kitchen screen is a device of its own: new tickets arrive with a sound and a count
+// that survives a refresh, and every status it sets is what the counter sees next.
+// what the counter sees for each line while the kitchen works on it
+const KITCHEN_AR = { sent: 'في المطبخ', preparing: 'بيتجهز', ready: 'جاهز', served: 'اتسلّم' };
 const KSTAT = { sent: { label: 'جديد', next: 'preparing', cls: 'k-new' }, preparing: { label: 'بيتجهز', next: 'ready', cls: 'k-prep' }, ready: { label: 'جاهز', next: 'served', cls: 'k-ready' } };
+
+// A short two-tone chime, built in the browser so the app needs no sound file.
+let kitchenAudio = null;
+function kitchenBeep() {
+  try {
+    if (!kitchenAudio) kitchenAudio = new (window.AudioContext || window.webkitAudioContext)();
+    if (kitchenAudio.state === 'suspended') kitchenAudio.resume();
+    const t0 = kitchenAudio.currentTime;
+    [880, 1180].forEach((freq, i) => {
+      const osc = kitchenAudio.createOscillator();
+      const gain = kitchenAudio.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + i * 0.22);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + i * 0.22 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.22 + 0.2);
+      osc.connect(gain).connect(kitchenAudio.destination);
+      osc.start(t0 + i * 0.22);
+      osc.stop(t0 + i * 0.22 + 0.22);
+    });
+  } catch { /* a device with sound blocked still gets the banner and the count */ }
+}
+
+function kitchenSeenId() { return Number(localStorage.getItem('srcf_kitchen_seen') || 0); }
+function kitchenSetSeen(id) { localStorage.setItem('srcf_kitchen_seen', String(id)); }
 
 async function screenKitchen() {
   const { tickets } = await api('/kitchen');
+  const seen = kitchenSeenId();
+  const fresh = tickets.filter((t) => t.status === 'sent' && t.id > seen);
+  const unread = tickets.filter((t) => t.status === 'sent' && t.id > seen).length;
+  if (fresh.length) {
+    kitchenBeep();
+    toast(`${fresh.length} طلب جديد على المطبخ`);
+  }
   const cols = ['sent', 'preparing', 'ready'];
   const card = (t) => `<div class="kticket ${KSTAT[t.status].cls}" data-entity="ticket:${t.id}" data-ticket="${t.id}">
     <div class="kh"><b>${esc(t.name)}</b><span class="qty">×${t.qty}</span></div>
@@ -1141,12 +1193,15 @@ async function screenKitchen() {
     <div class="kf"><span>${t.table_name ? esc(t.table_name) : t.type === 'takeaway' ? 'تيك أواي' : 'دليفري'}</span>
       <span>#${esc(t.number)}</span><span>${esc((t.sent_at || '').slice(11, 16))}</span></div>
     <button class="btn green" data-advance="${t.id}" data-to="${KSTAT[t.status].next}" style="padding:4px 8px;font-size:11px;margin-top:6px">
-      ${t.status === 'sent' ? 'ابدأ التجهيز' : t.status === 'preparing' ? 'جاهز' : 'اتقدم'}</button>
+      ${t.status === 'sent' ? 'ابدأ التجهيز' : t.status === 'preparing' ? 'جاهز' : 'اتسلّم'}</button>
   </div>`;
   const html = `<div class="strip"><span class="stat">جديد <b>${tickets.filter((t) => t.status === 'sent').length}</b></span>
     <span class="stat">بيتجهز <b>${tickets.filter((t) => t.status === 'preparing').length}</b></span>
     <span class="stat">جاهز <b>${tickets.filter((t) => t.status === 'ready').length}</b></span>
-    <div class="spacer"></div><span style="font-size:11.5px;font-weight:700">الشاشة بتتحدث لوحدها كل ١٠ ثواني</span>
+    ${unread ? `<span class="stat" style="background:#D8232B;color:#fff">غير مقروء <b>${unread}</b></span>` : ''}
+    <div class="spacer"></div>
+    ${unread ? '<button class="btn amber" data-act="ack">تم الاطلاع</button>' : ''}
+    <button class="btn ghost" data-act="sound">تشغيل الصوت</button>
     <button class="btn amber" data-act="refresh">تحديث</button></div>
   <div class="kitchen">
     ${cols.map((c) => `<div class="kcol"><h4>${KSTAT[c].label} <span>${tickets.filter((t) => t.status === c).length}</span></h4>
@@ -1154,12 +1209,26 @@ async function screenKitchen() {
   </div>`;
   mountShell(html, '#/kitchen');
   document.querySelector('[data-act="refresh"]').onclick = () => screenKitchen();
+  const ack = document.querySelector('[data-act="ack"]');
+  if (ack) ack.onclick = () => { kitchenSetSeen(Math.max(0, ...tickets.map((t) => t.id))); screenKitchen(); };
+  document.querySelector('[data-act="sound"]').onclick = () => { kitchenBeep(); toast('الصوت شغال'); };
   document.querySelectorAll('[data-advance]').forEach((b) => b.onclick = async (e) => {
     e.stopPropagation();
     await api('/kitchen/' + b.dataset.advance, { method: 'POST', body: { status: b.dataset.to } });
     screenKitchen();
   });
-  S.timer = setInterval(() => { if (location.hash.startsWith('#/kitchen')) screenKitchen(); }, 10000);
+  // the kitchen screen keeps itself current; a new ticket chimes without anyone touching it
+  if (S.kitchenTimer) clearInterval(S.kitchenTimer);
+  S.kitchenTimer = setInterval(async () => {
+    if (!location.hash.startsWith('#/kitchen')) { clearInterval(S.kitchenTimer); S.kitchenTimer = null; return; }
+    try {
+      const next = await api('/kitchen');
+      const unseen = next.tickets.filter((t) => t.status === 'sent' && t.id > kitchenSeenId()).length;
+      const before = tickets.filter((t) => t.status === 'sent').length;
+      if (unseen > 0 && next.tickets.filter((t) => t.status === 'sent').length !== before) screenKitchen();
+      else if (next.tickets.map((t) => `${t.id}:${t.status}`).join() !== tickets.map((t) => `${t.id}:${t.status}`).join()) screenKitchen();
+    } catch { /* the main device is unreachable; the shell says so on the next action */ }
+  }, 4000);
 }
 
 // ------------------------------------------------------------------ stock

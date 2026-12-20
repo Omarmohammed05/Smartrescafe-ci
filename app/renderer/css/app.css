@@ -272,3 +272,7 @@ input,select,textarea{font-family:inherit;font-size:inherit}
 .ltr{direction:ltr;unicode-bidi:isolate;text-align:right}
 input[dir="ltr"],textarea[dir="ltr"]{direction:ltr;text-align:right;unicode-bidi:plaintext}
 .kv b.ltr,.sidebar .shop span.ltr{display:inline-block}
+
+/* the kitchen's status, shown on the counter's line */
+.row .kstat{font-size:10px;font-weight:800;color:#B8891B;margin-inline-start:6px}
+.row .kstat:empty{display:none}

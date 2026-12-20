@@ -108,6 +108,46 @@ try {
   const discovered = found.find((x) => x.port === PORT_A);
   if (discovered) check('the discovered device comes with a usable address', /^http:\/\/[\d.]+:4273$/.test(discovered.url), discovered.url);
 
+  // ---- the kitchen device: its own role, its own screens, its own limits
+  const kitchenLogin = await call(PORT_A, 'POST', '/api/login', { userId: 5, pin: '5555' }, { 'x-device-id': 'device-kitchen', 'x-device-name': encodeURIComponent('جهاز المطبخ') });
+  const tokK = kitchenLogin.body.token;
+  const kitchenHdr = { 'x-token': tokK, 'x-device-id': 'device-kitchen', 'x-device-name': encodeURIComponent('جهاز المطبخ') };
+  const kBoot = await call(PORT_A, 'GET', '/api/boot', null, kitchenHdr);
+  check('the kitchen role carries the kitchen, orders and stock screens',
+    ['kitchen', 'orders', 'stock'].every((p2) => kBoot.body.perms.includes(p2)) && !kBoot.body.perms.includes('reports'),
+    JSON.stringify(kBoot.body.perms));
+  check('the kitchen can read its tickets', (await call(PORT_A, 'GET', '/api/kitchen', null, kitchenHdr)).status === 200);
+  check('the kitchen can open the inventory', (await call(PORT_A, 'GET', '/api/stock', null, kitchenHdr)).status === 200);
+  const kItem = (await call(PORT_A, 'GET', '/api/stock', null, kitchenHdr)).body.stock[0];
+  const kMove = await call(PORT_A, 'POST', `/api/stock/${kItem.id}/move`, { qty: -1, reason: 'استهلاك المطبخ' }, kitchenHdr);
+  check('the kitchen can knock off inventory', kMove.status === 200, JSON.stringify(kMove.body).slice(0, 120));
+  // reading the shop settings is open to any signed-in device (the shell needs the name and
+  // the currency); changing them is what the role gates
+  check('the kitchen can read the shop settings it needs', (await call(PORT_A, 'GET', '/api/settings', null, kitchenHdr)).status === 200);
+  check('the kitchen is refused changing the settings', (await call(PORT_A, 'PATCH', '/api/settings', { tax_rate: 1 }, kitchenHdr)).status === 403);
+  check('the kitchen is refused the reports', (await call(PORT_A, 'GET', '/api/reports/summary?from=2020-01-01&to=2030-01-01', null, kitchenHdr)).status === 403);
+  check('the kitchen is refused the customer book', (await call(PORT_A, 'GET', '/api/customers', null, kitchenHdr)).status === 403);
+  check('the kitchen is refused the menu editor', (await call(PORT_A, 'POST', '/api/items', { name: 'x', price: 1 }, kitchenHdr)).status === 403);
+  check('the kitchen is refused the profit screen', (await call(PORT_A, 'GET', '/api/profit?from=2020-01-01&to=2030-01-01', null, kitchenHdr)).status, 403);
+
+  // a ticket goes from the counter to the kitchen and back as a status the counter can see
+  const kOrder = await call(PORT_A, 'POST', '/api/orders', { type: 'takeaway' }, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  const kMenu = await call(PORT_A, 'GET', '/api/menu', null, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  await call(PORT_A, 'POST', `/api/orders/${kOrder.body.order.id}/items`, { itemId: kMenu.body.items[0].id, qty: 2 }, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  const sent = await call(PORT_A, 'POST', `/api/orders/${kOrder.body.order.id}/send`, {}, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  check('the counter sends the order to the kitchen', sent.status === 200, JSON.stringify(sent.body).slice(0, 120));
+  const kTickets = await call(PORT_A, 'GET', '/api/kitchen', null, kitchenHdr);
+  const kTicket = kTickets.body.tickets.find((t) => t.order_id === kOrder.body.order.id);
+  check('the ticket arrives on the kitchen device', !!kTicket, JSON.stringify(kTickets.body.tickets.map((t) => t.order_id)));
+  await call(PORT_A, 'POST', `/api/kitchen/${kTicket.id}`, { status: 'preparing' }, kitchenHdr);
+  const onCounter = await call(PORT_A, 'GET', `/api/orders/${kOrder.body.order.id}`, null, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  const lineOnCounter = onCounter.body.order.items.find((i) => i.id === kTicket.id);
+  check('the counter sees the kitchen working on it', lineOnCounter.status === 'preparing', lineOnCounter.status);
+  await call(PORT_A, 'POST', `/api/kitchen/${kTicket.id}`, { status: 'ready' }, kitchenHdr);
+  const readyOnCounter = await call(PORT_A, 'GET', `/api/orders/${kOrder.body.order.id}`, null, { 'x-token': tokA, 'x-device-id': 'device-counter' });
+  check('and sees it ready', readyOnCounter.body.order.items.find((i) => i.id === kTicket.id).status === 'ready');
+  check('the kitchen cannot jump to a made-up status', (await call(PORT_A, 'POST', `/api/kitchen/${kTicket.id}`, { status: 'burned' }, kitchenHdr)).status === 400);
+
   // ---- a client device points at the main one, and says so plainly when it is off
   const loginB2 = await call(PORT_B, 'POST', '/api/login', { userId: 1, pin: '1234' }, { 'x-device-id': 'device-waiter', 'x-device-name': encodeURIComponent('جهاز الويتر') });
   await call(PORT_B, 'PATCH', '/api/settings', { device_role: 'client', main_server_url: `http://127.0.0.1:${PORT_A}` }, { 'x-token': loginB2.body.token, 'x-device-id': 'device-waiter' });

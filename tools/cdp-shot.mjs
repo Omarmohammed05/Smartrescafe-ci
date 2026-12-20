@@ -275,6 +275,54 @@ await sleep(1800);
 await shot('50c-devices-network'); made.push('50c-devices-network');
 if (second) second.kill('SIGKILL');
 
+// ---- the kitchen device: its own login, its own screen
+const kitchenLogin = await fetch(`http://127.0.0.1:${PORT}/api/login`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-device-id': 'device-kitchen', 'x-device-name': encodeURIComponent('جهاز المطبخ') },
+  body: JSON.stringify({ userId: 5, pin: '5555' }),
+}).then((r) => r.json());
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${kitchenLogin.token}#/kitchen` });
+await sleep(2600);
+// clear whatever was already waiting, so the next ticket is genuinely new
+await evaluate(`(() => { const b = document.querySelector('[data-act="ack"]'); if (b) b.click(); return true; })()`);
+await sleep(900);
+// the counter sends a fresh order while the kitchen is watching
+const kOrderId = await (async () => {
+  const h = { 'content-type': 'application/json', 'x-token': token, 'x-device-id': 'device-counter' };
+  const o = await fetch(`http://127.0.0.1:${PORT}/api/orders`, { method: 'POST', headers: h, body: JSON.stringify({ type: 'takeaway' }) }).then((r) => r.json());
+  const menu = await fetch(`http://127.0.0.1:${PORT}/api/menu`, { headers: { 'x-token': token } }).then((r) => r.json());
+  for (const it of menu.items.slice(0, 2)) {
+    await fetch(`http://127.0.0.1:${PORT}/api/orders/${o.order.id}/items`, { method: 'POST', headers: h, body: JSON.stringify({ itemId: it.id, qty: 1 }) });
+  }
+  await fetch(`http://127.0.0.1:${PORT}/api/orders/${o.order.id}/send`, { method: 'POST', headers: h, body: '{}' });
+  return o.order.id;
+})();
+await sleep(5200);
+await shot('51-kitchen-new-order'); made.push('51-kitchen-new-order');
+
+// the kitchen starts the ticket, then the counter looks at the same order
+const kTickets = await fetch(`http://127.0.0.1:${PORT}/api/kitchen`, { headers: { 'x-token': kitchenLogin.token } }).then((r) => r.json());
+const kTicket = kTickets.tickets.find((t) => t.order_id === kOrderId);
+if (kTicket) {
+  await fetch(`http://127.0.0.1:${PORT}/api/kitchen/${kTicket.id}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': kitchenLogin.token }, body: JSON.stringify({ status: 'preparing' }) });
+}
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}#/order/${kOrderId}` });
+await sleep(2600);
+if (kTicket) {
+  await fetch(`http://127.0.0.1:${PORT}/api/kitchen/${kTicket.id}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-token': kitchenLogin.token }, body: JSON.stringify({ status: 'ready' }) });
+}
+await sleep(5200);
+await shot('51b-counter-status'); made.push('51b-counter-status');
+
+// the kitchen asking for a screen outside its role
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${kitchenLogin.token}#/reports` });
+await sleep(2600);
+await shot('51c-kitchen-blocked'); made.push('51c-kitchen-blocked');
+
+// back to the owner's device for the rest of the shots
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}#/home` });
+await sleep(1800);
+
 // invoice search: the whole list, then narrowed to one item name
 await goto('#/invoices', 1900);
 await shot('46-invoices'); made.push('46-invoices');
