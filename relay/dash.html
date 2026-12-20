@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#1F2430">
+<title>لوحة المحل</title>
+<style>
+  :root { --navy:#1F2430; --navy2:#2A3040; --gold:#E8B23A; --green:#2E9E5B; --red:#D8232B; --ink:#111827; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:#F4F5F8; color:var(--ink); font-family:-apple-system,"Segoe UI",Tahoma,Arial,sans-serif; }
+  header { background:var(--navy); color:#fff; padding:14px 16px; display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:5; }
+  header b { font-size:15px; }
+  header .sp { flex:1; }
+  header button { background:none; border:1px solid rgba(255,255,255,.25); color:#fff; border-radius:8px; padding:5px 9px; font-size:12px; }
+  .wrap { padding:12px; max-width:560px; margin:0 auto; }
+  .card { background:#fff; border-radius:12px; padding:12px; margin-bottom:10px; box-shadow:0 1px 2px rgba(16,24,40,.06); }
+  .kpis { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .kpi { background:#fff; border-radius:12px; padding:12px; }
+  .kpi span { display:block; font-size:11.5px; color:#6B7280; margin-bottom:4px; }
+  .kpi b { font-size:20px; }
+  .row { display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #EEF0F4; font-size:13px; }
+  .row:last-child { border-bottom:none; }
+  .muted { color:#6B7280; font-size:11.5px; }
+  .tabs { display:flex; gap:6px; margin-bottom:10px; overflow-x:auto; }
+  .tabs button { flex:0 0 auto; border:1px solid #D9DCE6; background:#fff; border-radius:20px; padding:7px 13px; font-size:12.5px; font-weight:700; color:#3A4051; }
+  .tabs button.on { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .pill { border-radius:20px; padding:2px 8px; font-size:11px; font-weight:700; }
+  .pill.new { background:#FDECEC; color:#B4242B; }
+  .pill.ready { background:#E9F7EF; color:#2E7D46; }
+  .pill.prep { background:#FFF6E0; color:#8A5B00; }
+  .pair { padding:26px 16px; }
+  .pair h1 { font-size:19px; margin:0 0 6px; }
+  .pair p { color:#6B7280; font-size:13px; margin:0 0 18px; line-height:1.6; }
+  input.code { width:100%; font-size:30px; letter-spacing:12px; text-align:center; padding:14px; border:1px solid #D9DCE6; border-radius:12px; direction:ltr; font-weight:800; }
+  button.go { width:100%; margin-top:12px; background:var(--green); color:#fff; border:none; border-radius:12px; padding:14px; font-size:15px; font-weight:800; }
+  button.ghost { background:#fff; border:1px solid #D9DCE6; color:#3A4051; border-radius:10px; padding:8px 12px; font-size:12.5px; font-weight:700; }
+  .err { background:#FDECEC; color:#B4242B; border-radius:10px; padding:10px; font-size:12.5px; margin-top:10px; }
+  .ok { background:#E9F7EF; color:#2E7D46; border-radius:10px; padding:10px; font-size:12.5px; }
+  .ltr { direction:ltr; unicode-bidi:isolate; }
+  footer { text-align:center; color:#9AA0AE; font-size:11px; padding:14px 0 26px; }
+</style>
+</head>
+<body>
+<header>
+  <b id="shop">لوحة المحل</b>
+  <span class="sp"></span>
+  <button id="refresh" style="display:none">تحديث</button>
+  <button id="unlink" style="display:none">فصل</button>
+</header>
+
+<div id="pair" class="wrap pair" style="display:none">
+  <h1>اربط الموبايل بالمحل</h1>
+  <p>افتح البرنامج على جهاز الكاشير، وروح للإعدادات ← لوحة المالك، وهات الكود الستة أرقام.</p>
+  <input id="code" class="code" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code">
+  <button class="go" id="dopair">ربط</button>
+  <div id="pair-msg"></div>
+</div>
+
+<div id="main" class="wrap" style="display:none">
+  <div class="tabs">
+    <button data-tab="summary" class="on">نظرة عامة</button>
+    <button data-tab="orders">الطلبات</button>
+    <button data-tab="stock">المخزون</button>
+    <button data-tab="complaints">الشكاوى</button>
+  </div>
+  <div id="view"></div>
+  <div id="msg"></div>
+</div>
+
+<footer>Smart ResCafe · لوحة المالك</footer>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const KEY = 'srcf_dash_token';
+const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+// Arabic lays a line out right-to-left: isolate every digit run so a phone or a price reads
+// in the order it was typed, the same rule the app and the receipt follow.
+const BIDI = /[0-9]+(?:[.,:\/-][0-9]+)*(?: [0-9]+(?:[.,:\/-][0-9]+)*)*/g;
+const bidi = (v) => esc(v).replace(BIDI, (m) => '\u2066' + m + '\u2069');
+// an invoice number is "#" plus digits: the two have to be isolated together, or the hash
+// is treated as neutral and lands on the wrong side of the number
+const tag = (n) => '\u2066#' + esc(String(n)) + '\u2069';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let token = localStorage.getItem(KEY) || '';
+let tab = 'summary';
+
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return r.json().catch(() => ({ error: 'رد غير مفهوم' }));
+}
+
+async function ask(path, params) {
+  const first = await post('/api/dash/ask', { token, path, params });
+  if (first.error) { if (/اتلغت|الجلسة/.test(first.error)) unlink(); throw new Error(first.error); }
+  for (let i = 0; i < 26; i++) {
+    await sleep(700);
+    const s = await post('/api/dash/result', { token, id: first.id });
+    if (s.error) { if (/اتلغت|الجلسة/.test(s.error)) unlink(); throw new Error(s.error); }
+    if (s.status === 'ok') {
+      if (s.body && s.body.ok) return s.body.data;
+      throw new Error((s.body && s.body.error) || 'المحل مردّش');
+    }
+    if (s.status === 'timeout') throw new Error('جهاز المحل مش بيرد — اتأكد إن البرنامج مفتوح واللوحة شغالة');
+  }
+  throw new Error('المحل اتأخر في الرد');
+}
+
+function unlink() {
+  localStorage.removeItem(KEY);
+  token = '';
+  $('#main').style.display = 'none';
+  $('#pair').style.display = '';
+  $('#refresh').style.display = 'none';
+  $('#unlink').style.display = 'none';
+}
+
+async function pair() {
+  const code = ($('#code').value || '').replace(/\D/g, '');
+  if (code.length !== 6) { $('#pair-msg').innerHTML = '<div class="err">الكود ٦ أرقام</div>'; return; }
+  $('#dopair').disabled = true;
+  const r = await post('/api/dash/pair', { code, phone_id: localStorage.getItem('srcf_phone_id') || '', name: navigator.platform || 'موبايل' });
+  $('#dopair').disabled = false;
+  if (r.error) { $('#pair-msg').innerHTML = '<div class="err">' + esc(r.error) + '</div>'; return; }
+  token = r.token;
+  localStorage.setItem(KEY, token);
+  if (r.shop) $('#shop').textContent = r.shop;
+  $('#pair').style.display = 'none';
+  $('#main').style.display = '';
+  $('#refresh').style.display = '';
+  $('#unlink').style.display = '';
+  load();
+}
+
+function renderSummary(d) {
+  $('#shop').textContent = d.shop || 'لوحة المحل';
+  const k = (label, value, color) => '<div class="kpi"><span>' + label + '</span><b style="color:' + (color || 'var(--ink)') + '">' + value + '</b></div>';
+  return '<div class="kpis">' +
+    k('مبيعات النهاردة', money(d.today.total)) +
+    k('فواتير النهاردة', bidi(String(d.today.orders))) +
+    k('متوسط الفاتورة', money(d.today.avg)) +
+    k('طلبات مفتوحة', bidi(String(d.open.orders)), d.open.orders ? 'var(--red)' : '') +
+    '</div>' +
+    '<div class="card" style="margin-top:10px"><b style="font-size:13px">المطبخ دلوقتي</b>' +
+      '<div class="row"><span><span class="pill new">جديد</span> مستني يبدأ</span><b>' + bidi(String(d.kitchen.new)) + '</b></div>' +
+      '<div class="row"><span><span class="pill prep">بيتجهز</span></span><b>' + bidi(String(d.kitchen.preparing)) + '</b></div>' +
+      '<div class="row"><span><span class="pill ready">جاهز</span></span><b>' + bidi(String(d.kitchen.ready)) + '</b></div>' +
+    '</div>' +
+    '<div class="card"><b style="font-size:13px">اللي محتاج انتباه</b>' +
+      '<div class="row"><span>مواد قربت تخلص</span><b style="color:' + (d.low_stock ? 'var(--red)' : 'inherit') + '">' + bidi(String(d.low_stock)) + '</b></div>' +
+      '<div class="row"><span>شكاوى مفتوحة</span><b style="color:' + (d.complaints ? 'var(--red)' : 'inherit') + '">' + bidi(String(d.complaints)) + '</b></div>' +
+      '<div class="row"><span>الوردية</span><b>' + (d.shift.open ? 'مفتوحة من ' + bidi(String(d.shift.since).slice(11, 16)) : 'مقفولة') + '</b></div>' +
+    '</div>' +
+    '<div class="card"><b style="font-size:13px">آخر الفواتير</b>' +
+      (d.last_invoices.length ? d.last_invoices.map((o) => '<div class="row"><span>' + tag(o.number || o.id) + ' <span class="muted">' + bidi(String(o.at).slice(11, 16)) + '</span></span><b>' + money(o.total) + '</b></div>').join('') : '<div class="muted">مفيش فواتير النهاردة</div>') +
+    '</div>' +
+    '<div class="muted" style="text-align:center">آخر تحديث ' + bidi(String(d.at).slice(11, 19)) + '</div>';
+}
+
+function renderOrders(list) {
+  if (!list.length) return '<div class="card muted">مفيش طلبات مفتوحة</div>';
+  return '<div class="card">' + list.map((o) => '<div class="row"><span>' + tag(o.number || o.id) +
+    ' <span class="muted">' + (o.table_name ? esc(o.table_name) : esc(o.type)) + ' · ' + bidi(String(o.created_at).slice(11, 16)) + '</span></span><b>' + money(o.total) + '</b></div>').join('') + '</div>';
+}
+
+function renderStock(list) {
+  if (!list.length) return '<div class="card ok">كل المواد فوق الحد الأدنى</div>';
+  return '<div class="card">' + list.map((s) => '<div class="row"><span>' + esc(s.name) + ' <span class="muted">' + esc(s.unit) + '</span></span><b style="color:var(--red)">' + bidi(String(s.qty)) + ' / ' + bidi(String(s.min)) + '</b></div>').join('') + '</div>';
+}
+
+function renderComplaints(list) {
+  if (!list.length) return '<div class="card muted">مفيش شكاوى مفتوحة</div>';
+  return list.map((c) => '<div class="card"><b>' + esc(c.name || 'بدون اسم') + '</b> <span class="muted">' + bidi(String(c.at).slice(0, 16)) + '</span>' +
+    '<p style="font-size:13px;margin:8px 0">' + esc(c.text) + '</p>' +
+    '<button class="ghost" data-close="' + bidi(String(c.id)) + '">اقفلها</button></div>').join('');
+}
+
+async function load() {
+  if (!token) return;
+  try {
+    const data = await ask(tab === 'summary' ? 'summary' : tab);
+    $('#msg').innerHTML = '';
+    $('#view').innerHTML = tab === 'summary' ? renderSummary(data)
+      : tab === 'orders' ? renderOrders(data)
+        : tab === 'stock' ? renderStock(data)
+          : renderComplaints(data);
+    document.querySelectorAll('[data-close]').forEach((b) => b.onclick = async () => {
+      b.disabled = true;
+      try { await ask('close_complaint', { id: Number(b.dataset.close) }); await load(); }
+      catch (e) { $('#msg').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; b.disabled = false; }
+    });
+  } catch (e) {
+    $('#msg').innerHTML = '<div class="err">' + esc(e.message) + '</div>';
+  }
+}
+
+document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {
+  tab = b.dataset.tab;
+  document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b));
+  load();
+});
+$('#dopair').onclick = pair;
+$('#refresh').onclick = load;
+$('#unlink').onclick = unlink;
+$('#code').addEventListener('keydown', (e) => { if (e.key === 'Enter') pair(); });
+
+if (token) {
+  $('#main').style.display = '';
+  $('#refresh').style.display = '';
+  $('#unlink').style.display = '';
+  load();
+} else {
+  $('#pair').style.display = '';
+  setTimeout(() => $('#code').focus(), 300);
+}
+// a phone left open on the counter keeps itself current
+setInterval(() => { if (token && document.visibilityState === 'visible') load(); }, 8000);
+</script>
+</body>
+</html>

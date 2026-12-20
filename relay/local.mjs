@@ -4,11 +4,23 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, dashRoute } from './core.mjs';
 
 export function createRelay({ privateKey, adminToken = 'admin', now = () => new Date() } = {}) {
   const rows = new Map();
   const key = (product, device) => product + '|' + device;
+
+  // the dashboard relay keeps its own small table space: one Map per kind of row, the same
+  // shape the Worker's D1 table holds
+  const tables = new Map();
+  const bucket = (t) => { if (!tables.has(t)) tables.set(t, new Map()); return tables.get(t); };
+  const store = {
+    async get(t, k) { return bucket(t).get(k) || null; },
+    async put(t, k, v) { bucket(t).set(k, v); },
+    async del(t, k) { bucket(t).delete(k); },
+    async list(t) { return [...bucket(t).values()]; },
+  };
+  const hash = async (v) => crypto.createHash('sha256').update(String(v)).digest('hex');
 
   function keyName() {
     const raw = crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'der' }).subarray(-32);
@@ -21,7 +33,7 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
     return JSON.stringify({ ...payload, sig: sig.toString('base64') });
   }
 
-  function handle(method, path, body, headers = {}) {
+  async function handle(method, path, body, headers = {}) {
     const nowIso = now().toISOString();
     if (path === '/health') return { status: 200, body: { ok: true, key: keyName() } };
 
@@ -52,6 +64,14 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
       row.expires = renewed.expires;
       const payload = buildPayload(row);
       return { status: 200, body: { status: 'active', licence: sign(payload), expires: payload.expires, lifetime: payload.lifetime, key: keyName() } };
+    }
+
+    if (path.startsWith('/api/dash/')) {
+      return dashRoute({ store, hash, now: now(), body: body || {}, path, method });
+    }
+
+    if (path === '/d' || path === '/d/') {
+      return { status: 200, html: fs.readFileSync(new URL('./dash.html', import.meta.url), 'utf8') };
     }
 
     if (path === '/admin') return { status: 200, html: '<!doctype html><title>relay</title><h1>relay admin</h1>' };
@@ -111,10 +131,13 @@ export function startRelay(opts) {
       let body = {};
       try { body = raw ? JSON.parse(raw) : {}; } catch { body = {}; }
       const url = new URL(req.url, 'http://127.0.0.1');
-      const out = relay.handle(req.method, url.pathname, body, { 'x-admin-token': req.headers['x-admin-token'] || url.searchParams.get('token') || '' });
-      if (out.html) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(out.html); }
-      res.writeHead(out.status, { 'content-type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(out.body));
+      Promise.resolve(relay.handle(req.method, url.pathname, body, { 'x-admin-token': req.headers['x-admin-token'] || url.searchParams.get('token') || '' }))
+        .then((out) => {
+          if (out.html) { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(out.html); }
+          res.writeHead(out.status, { 'content-type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify(out.body));
+        })
+        .catch((e) => { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: e.message })); });
     });
   });
   return { relay, server };

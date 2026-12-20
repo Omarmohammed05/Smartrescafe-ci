@@ -98,3 +98,149 @@ export function secretToDer(secret) {
   }
   return b64(s);
 }
+
+// ---------------------------------------------------------------- phone dashboard relay
+// The shop device sits behind the shop's router, so nothing outside can open it. Instead of
+// exposing the branch, the device asks this relay for work every couple of seconds and the
+// relay passes the answer back: the phone never touches the shop, and the shop only answers
+// the short list of things it is willing to answer.
+//
+// What the relay stores: the shop's secret hash, a live pairing code, the phones that are
+// paired (by token hash), and requests while they are in flight. Shop data itself is never
+// stored here — an answer is handed to the waiting phone and deleted.
+
+export const DASH_CODE_MINUTES = 10;
+export const DASH_REQUEST_TTL_MS = 90e3;
+export const DASH_PHONE_IDLE_DAYS = 90;
+
+export function cleanPhoneName(v) {
+  return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+export function cleanCode(v) {
+  const s = String(v == null ? '' : v).replace(/\D/g, '');
+  return s.length === 6 ? s : '';
+}
+
+// The only paths the shop answers. Anything else is refused at the relay, before it can
+// reach the shop at all.
+export const DASH_PATHS = ['summary', 'orders', 'stock', 'complaints', 'close_complaint'];
+
+export function cleanDashPath(p) {
+  const s = String(p || '').trim();
+  return DASH_PATHS.includes(s) ? s : '';
+}
+
+function randomToken(bytes) {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return [...arr].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// One handler for both the Worker (D1) and the local harness (a Map), so the tests prove the
+// same code that gets deployed. `store` is {get, put, del, list}; `hash` turns a token into
+// what gets stored.
+export async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET' }) {
+  const iso = now.toISOString();
+  const fail = (status, error) => ({ status, body: { error } });
+
+  // ---- the shop registers a pairing code (it is the only thing the owner sees)
+  if (path === '/api/dash/code' && method === 'POST') {
+    const device = String(body.device || '').toUpperCase();
+    const secret = String(body.secret || '');
+    const code = cleanCode(body.code);
+    if (!/^SRCF(-[A-Z2-9]{4}){4}$/.test(device)) return fail(400, 'كود الجهاز مش صحيح');
+    if (secret.length < 24) return fail(400, 'سر اللوحة قصير');
+    if (!code) return fail(400, 'الكود لازم ٦ أرقام');
+    const secretHash = await hash(secret);
+    const shop = await store.get('shop', device);
+    if (shop && shop.secret_hash !== secretHash) return fail(401, 'سر اللوحة مش مظبوط');
+    await store.put('shop', device, { device, secret_hash: secretHash, shop: String(body.shop || '').slice(0, 120), last_seen: iso });
+    const minutes = Math.min(60, Math.max(1, Number(body.minutes) || DASH_CODE_MINUTES));
+    await store.put('code', code, { code, device, expires: new Date(now.getTime() + minutes * 60e3).toISOString(), used: 0, at: iso });
+    return { status: 200, body: { ok: true, code, expires: new Date(now.getTime() + minutes * 60e3).toISOString() } };
+  }
+
+  // ---- the phone pairs with that code and gets its own token
+  if (path === '/api/dash/pair' && method === 'POST') {
+    const code = cleanCode(body.code);
+    if (!code) return fail(400, 'الكود لازم ٦ أرقام');
+    const row = await store.get('code', code);
+    if (!row) return fail(404, 'الكود غلط');
+    if (row.used) return fail(409, 'الكود استُخدم خلاص — اعمل كود جديد من البرنامج');
+    if (new Date(row.expires).getTime() < now.getTime()) return fail(410, 'الكود انتهت صلاحيته');
+    const shop = await store.get('shop', row.device);
+    if (!shop) return fail(409, 'المحل مش مسجل');
+    const token = randomToken(24);
+    const tokenHash = await hash(token);
+    const phoneId = String(body.phone_id || '').slice(0, 60) || randomToken(6);
+    await store.put('phone', tokenHash, { token_hash: tokenHash, device: row.device, phone_id: phoneId,
+      name: cleanPhoneName(body.name) || 'موبايل المالك', created_at: iso, last_seen: iso, revoked_at: null });
+    await store.put('code', code, { ...row, used: 1 });
+    return { status: 200, body: { ok: true, token, device: row.device, shop: shop.shop || '' } };
+  }
+
+  // ---- the phone asks for something
+  if (path === '/api/dash/ask' && method === 'POST') {
+    const tokenHash = await hash(String(body.token || ''));
+    const phone = await store.get('phone', tokenHash);
+    if (!phone || phone.revoked_at) return fail(401, 'الجلسة اتلغت — اربط الموبايل تاني');
+    const want = cleanDashPath(body.path);
+    if (!want) return fail(400, 'الطلب مش معروف');
+    const id = randomToken(8);
+    await store.put('req', id, { id, device: phone.device, path: want, body: body.params || {}, at: iso, status: 'pending', answer: null });
+    await store.put('phone', tokenHash, { ...phone, last_seen: iso });
+    return { status: 200, body: { id } };
+  }
+
+  if (path === '/api/dash/result' && method === 'POST') {
+    const tokenHash = await hash(String(body.token || ''));
+    const phone = await store.get('phone', tokenHash);
+    if (!phone || phone.revoked_at) return fail(401, 'الجلسة اتلغت — اربط الموبايل تاني');
+    const req = await store.get('req', String(body.id || ''));
+    if (!req || req.device !== phone.device) return fail(404, 'الطلب مش موجود');
+    if (req.status === 'pending') {
+      const age = now.getTime() - new Date(req.at).getTime();
+      return { status: 200, body: { status: age > DASH_REQUEST_TTL_MS ? 'timeout' : 'pending' } };
+    }
+    const out = { status: 'ok', body: req.answer };
+    await store.del('req', req.id);
+    return { status: 200, body: out };
+  }
+
+  // ---- the shop picks up work and answers it
+  if (path === '/api/dash/poll' && method === 'POST') {
+    const device = String(body.device || '').toUpperCase();
+    const shop = await store.get('shop', device);
+    if (!shop || shop.secret_hash !== await hash(String(body.secret || ''))) return fail(401, 'الجهاز مش مسجل');
+    await store.put('shop', device, { ...shop, last_seen: iso });
+    const all = await store.list('req');
+    const requests = all.filter((r) => r.device === device && r.status === 'pending'
+      && now.getTime() - new Date(r.at).getTime() < DASH_REQUEST_TTL_MS)
+      .map((r) => ({ id: r.id, path: r.path, body: r.body }));
+    const phones = (await store.list('phone')).filter((p) => p.device === device && !p.revoked_at)
+      .map((p) => ({ phone_id: p.phone_id, name: p.name, created_at: p.created_at, last_seen: p.last_seen }));
+    return { status: 200, body: { requests, phones } };
+  }
+
+  if (path === '/api/dash/answer' && method === 'POST') {
+    const device = String(body.device || '').toUpperCase();
+    const shop = await store.get('shop', device);
+    if (!shop || shop.secret_hash !== await hash(String(body.secret || ''))) return fail(401, 'الجهاز مش مسجل');
+    const req = await store.get('req', String(body.id || ''));
+    if (!req || req.device !== device) return fail(404, 'الطلب مش موجود');
+    await store.put('req', req.id, { ...req, status: 'done', answer: body.answer == null ? null : body.answer });
+    return { status: 200, body: { ok: true } };
+  }
+
+  if (path === '/api/dash/revoke' && method === 'POST') {
+    const device = String(body.device || '').toUpperCase();
+    const shop = await store.get('shop', device);
+    if (!shop || shop.secret_hash !== await hash(String(body.secret || ''))) return fail(401, 'الجهاز مش مسجل');
+    const phones = (await store.list('phone')).filter((p) => p.device === device && p.phone_id === String(body.phone_id || ''));
+    for (const p of phones) await store.put('phone', p.token_hash, { ...p, revoked_at: iso });
+    return { status: 200, body: { ok: true, revoked: phones.length } };
+  }
+
+  return fail(404, 'مسار غير معروف');
+}

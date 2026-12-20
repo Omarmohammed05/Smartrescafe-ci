@@ -24,4 +24,6 @@ server.listen(port, host, () => {
     port, branch: (db.prepare('SELECT name FROM branches LIMIT 1').get() || {}).name || '',
   });
   console.log(`smartrescafe api on http://${host}:${port} db=${dbFile} beacon=${info.port} lan=${info.addresses.join(',')}`);
+  // the owner dashboard answers the relay only while it is turned on in the settings screen
+  require('../core/dashboard').start(db);
 });

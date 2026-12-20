@@ -9,7 +9,7 @@
 //   ADMIN_TOKEN          the password for /admin
 // Binding:
 //   DB  D1 database with relay/schema.sql applied
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT, dashRoute } from './core.mjs';
 
 const json = (body, code = 200) =>
   new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -52,6 +52,32 @@ function adminOk(req, url, env) {
 
 async function deviceRow(env, product, device) {
   return env.DB.prepare('SELECT * FROM devices WHERE product=? AND device=?').bind(product, device).first();
+}
+
+// ---- phone dashboard: the shop polls for work, the relay never holds shop data
+async function hashToken(v) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(v)));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// One tiny key/value table in D1 holds the pairing codes, the paired phones and the requests
+// in flight. Everything is namespaced by a prefix, and an answered request is deleted.
+function d1Store(db) {
+  return {
+    async get(t, k) {
+      const r = await db.prepare('SELECT v FROM dash_kv WHERE k=?').bind(t + ':' + k).first();
+      return r ? JSON.parse(r.v) : null;
+    },
+    async put(t, k, v) {
+      await db.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+        .bind(t + ':' + k, JSON.stringify(v), new Date().toISOString()).run();
+    },
+    async del(t, k) { await db.prepare('DELETE FROM dash_kv WHERE k=?').bind(t + ':' + k).run(); },
+    async list(t) {
+      const r = await db.prepare('SELECT v FROM dash_kv WHERE k LIKE ?').bind(t + ':%').all();
+      return (r.results || []).map((x) => JSON.parse(x.v));
+    },
+  };
 }
 
 export default {
@@ -98,6 +124,15 @@ export default {
       const sig = await signPayload(payload, env.LICENSE_SIGNING_KEY);
       return json({ status: 'active', licence: JSON.stringify({ ...payload, sig }), expires: payload.expires,
         lifetime: payload.lifetime, key: await keyName(env.LICENSE_SIGNING_KEY) });
+    }
+
+    // ---- owner dashboard on the phone
+    if (p === '/d' || p === '/d/') {
+      return new Response(DASH_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    }
+    if (p.startsWith('/api/dash/')) {
+      const out = await dashRoute({ store: d1Store(env.DB), hash: hashToken, body: await readJson(req), path: p, method: req.method });
+      return json(out.body, out.status);
     }
 
     // ---- admin side

@@ -68,6 +68,18 @@ Worker → **Settings** → **Variables and Secrets** → **Add**:
 newlines were written as literal `\n`; the Worker detects the shape. **base64 PKCS#8 is the
 shape to use** — it is one line of plain text, which is all the vault field carries.
 
+## 4b. The owner dashboard (same worker, same database)
+
+The worker also serves the owner's phone dashboard at `/d`. It needs one more table and the
+same two secrets — no new binding, no second worker:
+
+1. Re-paste `schema.sql` into the D1 console (it is idempotent; it adds `dash_kv`, which holds
+   pairing codes, paired phones and requests in flight — never a shop's sales).
+2. Re-paste the worker file and Deploy.
+
+Then, in the app: Settings → «لوحة المالك» → «كود ربط جديد». Open `https://<worker>/d` on the
+phone and type the six digits. The phone appears in the same screen and «فصل» revokes it.
+
 ## 5. Check it
 
 Open `https://smartrescafe-licences.<your-subdomain>.workers.dev/health`.

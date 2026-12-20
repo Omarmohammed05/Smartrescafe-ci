@@ -20,3 +20,12 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 
 CREATE INDEX IF NOT EXISTS devices_status ON devices(product, status);
+
+-- Owner dashboard relay. The shop polls for work and the relay passes answers back, so the
+-- branch is never exposed to the internet. Nothing about a shop's sales is stored here: a
+-- request lives only until the phone that asked for it collects the answer.
+CREATE TABLE IF NOT EXISTS dash_kv (
+  k TEXT PRIMARY KEY,      -- 'shop:<device>' | 'code:<code>' | 'phone:<hash>' | 'req:<id>'
+  v TEXT NOT NULL,         -- the row as JSON
+  at TEXT NOT NULL
+);

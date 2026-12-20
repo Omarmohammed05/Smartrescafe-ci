@@ -1080,6 +1080,95 @@ await printSvc.buildRasterBytes(receipt.buildReceiptModel(db, oid), { width_mm: 
 check('designer: the raster path renders the design', rasterHtml.includes('<!doctype html>') && !rasterHtml.includes('0100 555 7788'), 'raster html ignored the design');
 
 
+// ------------------------------------------------------------------ owner dashboard on the phone
+// The shop is never exposed: it polls the relay for work and answers from its own database.
+const dash = require('../app/core/dashboard.js');
+// the licence relay section above closes its server; the dashboard needs one of its own
+const { relay: dashRelay, server: dashRelayServer } = startRelay({ privateKey: priv, adminToken: 'adm-test' });
+await new Promise((r) => dashRelayServer.listen(0, '127.0.0.1', r));
+const dashRelayBase = `http://127.0.0.1:${dashRelayServer.address().port}`;
+const { setSetting } = require('../app/core/db.js');
+setSetting(db, 'license_relay_url', dashRelayBase);
+setSetting(db, 'restaurant_name', 'كافيه الاختبار');
+const dashCall = async (p2, body) => {
+  const res = await fetch(dashRelayBase + p2, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+eq('dash: the settings screen starts with the board off', (await call('GET', '/api/dashboard-phone', null, tok)).body.enabled, false);
+const madeCode = await call('POST', '/api/dashboard-phone/code', null, tok);
+eq('dash: a pairing code is six digits', /^[0-9]{6}$/.test(String(madeCode.body.code)), true);
+check('dash: the code carries an expiry', !!madeCode.body.code_expires, 'no expiry');
+eq('dash: the board turns on with the code', madeCode.body.enabled, true);
+eq('dash: the dashboard link points at the relay', madeCode.body.dashboard_url, dashRelayBase + '/d');
+
+const pairRes = await dashCall('/api/dash/pair', { code: madeCode.body.code, phone_id: 'phone-test', name: 'موبايل عمر' });
+eq('dash: a phone pairs with the code', pairRes.status, 200);
+check('dash: pairing returns a token', (pairRes.body.token || '').length >= 24, String(pairRes.body.token).slice(0, 8));
+eq('dash: the code is single use', (await dashCall('/api/dash/pair', { code: madeCode.body.code, phone_id: 'x' })).status, 409);
+eq('dash: a wrong code is refused', (await dashCall('/api/dash/pair', { code: '000000', phone_id: 'x' })).status, 404);
+eq('dash: an unknown token cannot ask anything', (await dashCall('/api/dash/ask', { token: 'nope', path: 'summary' })).status, 401);
+eq('dash: a path outside the whitelist never reaches the shop', (await dashCall('/api/dash/ask', { token: pairRes.body.token, path: 'orders_all' })).status, 400);
+
+// the phone asks, the shop answers from its own data
+const askSummary = await dashCall('/api/dash/ask', { token: pairRes.body.token, path: 'summary' });
+check('dash: the request is queued', !!askSummary.body.id, JSON.stringify(askSummary.body));
+const polled = await dash.pollOnce(db);
+eq('dash: the shop picks up the request and answers it', polled.answered, 1);
+const summaryRes = await dashCall('/api/dash/result', { token: pairRes.body.token, id: askSummary.body.id });
+eq('dash: the phone gets an answer', summaryRes.body.status, 'ok');
+eq('dash: the answer is this shop', summaryRes.body.body.data.shop, 'كافيه الاختبار');
+check('dash: the answer carries today numbers', typeof summaryRes.body.body.data.today.total === 'number', JSON.stringify(summaryRes.body.body).slice(0, 120));
+const answeredAgain = await dashCall('/api/dash/result', { token: pairRes.body.token, id: askSummary.body.id });
+eq('dash: an answer is handed over once, then the request is gone', answeredAgain.status, 404);
+
+// the shop only knows the paths it is willing to answer
+let refusedPath = false;
+try { dash.execute(db, 'drop_everything', {}, 1); } catch { refusedPath = true; }
+check('dash: the shop refuses a path it does not know', refusedPath, 'executed anyway');
+const closeAsk = await dashCall('/api/dash/ask', { token: pairRes.body.token, path: 'close_complaint', params: { id: 1 } });
+await dash.pollOnce(db);
+const closedRes = await dashCall('/api/dash/result', { token: pairRes.body.token, id: closeAsk.body.id });
+eq('dash: the one write path answers', closedRes.body.status, 'ok');
+
+// revoking from the app stops the phone at the relay, before the shop is asked anything
+const revokedRes = await call('POST', '/api/dashboard-phone/revoke', { phone_id: 'phone-test' }, tok);
+eq('dash: the app lists no phone after the revoke', revokedRes.body.phones.length, 0);
+eq('dash: a revoked phone is refused', (await dashCall('/api/dash/ask', { token: pairRes.body.token, path: 'summary' })).status, 401);
+
+// a code left lying around expires
+const clock = { t: Date.now() };
+const { relay: relayBox2, server: relayServer2 } = startRelay({ privateKey: priv, adminToken: 'x', now: () => new Date(clock.t) });
+await new Promise((r) => relayServer2.listen(0, '127.0.0.1', r));
+const relay2 = `http://127.0.0.1:${relayServer2.address().port}`;
+const call2 = async (p2, body) => {
+  const res = await fetch(relay2 + p2, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+await call2('/api/dash/code', { device, secret: 'x'.repeat(32), code: '123456', shop: 'كافيه' });
+eq('dash: a fresh code pairs', (await call2('/api/dash/pair', { code: '123456', phone_id: 'a' })).status, 200);
+await call2('/api/dash/code', { device, secret: 'x'.repeat(32), code: '654321', shop: 'كافيه' });
+clock.t += 11 * 60e3;
+eq('dash: a code older than ten minutes is refused', (await call2('/api/dash/pair', { code: '654321', phone_id: 'b' })).status, 410);
+relayServer2.close();
+
+// the phone page itself is served by the relay and asks for the code
+const pageRes = await fetch(dashRelayBase + '/d');
+const pageHtml = await pageRes.text();
+eq('dash: the relay serves the phone page', pageRes.status, 200);
+check('dash: the page asks for the pairing code', pageHtml.includes('اربط الموبايل') && pageHtml.includes('id="code"'), 'no pairing form');
+
+// a role without settings cannot open the dashboard controls
+const kitchenUser2 = db.prepare("SELECT id FROM users WHERE role='kitchen' AND active=1 LIMIT 1").get();
+if (kitchenUser2) {
+  await call('PATCH', '/api/staff/' + kitchenUser2.id, { pin: '2468' }, tok);
+  const kTok = (await call('POST', '/api/login', { userId: kitchenUser2.id, pin: '2468' })).body.token;
+  eq('dash: the kitchen cannot read the dashboard state', (await call('GET', '/api/dashboard-phone', null, kTok)).status, 403);
+  eq('dash: the kitchen cannot make a pairing code', (await call('POST', '/api/dashboard-phone/code', null, kTok)).status, 403);
+}
+dashRelayServer.close();
+
+
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });
 

@@ -11,6 +11,9 @@ import path from 'node:path';
 const dir = import.meta.dirname;
 const core = fs.readFileSync(path.join(dir, 'core.mjs'), 'utf8');
 const worker = fs.readFileSync(path.join(dir, 'worker.mjs'), 'utf8');
+// the phone dashboard page is a plain file here and a string constant in the Worker
+const dashHtml = fs.readFileSync(path.join(dir, 'dash.html'), 'utf8');
+const dashConst = 'const DASH_HTML = ' + JSON.stringify(dashHtml) + ';';
 
 const coreBody = core
   .replace(/^'use strict';\n/, '')
@@ -33,7 +36,7 @@ const banner = `// Smart ResCafe — licence relay, single file.
 // Steps: see DASHBOARD-DEPLOY.md.
 `;
 
-const out = `${banner}\n// ---------------------------------------------------------------- shared licence logic\n${coreBody}\n\n// ---------------------------------------------------------------- worker\n${workerBody}\n`;
+const out = `${banner}\n// ---------------------------------------------------------------- shared licence logic\n${coreBody}\n\n// ---------------------------------------------------------------- phone dashboard page\n${dashConst}\n\n// ---------------------------------------------------------------- worker\n${workerBody}\n`;
 const target = path.join(dir, 'smartrescafe-licence-worker.js');
 fs.writeFileSync(target, out);
 console.log('wrote ' + target + ' (' + out.length + ' bytes)');

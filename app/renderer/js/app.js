@@ -2194,7 +2194,7 @@ async function screenSettings(tab) {
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
-  const tabs = [['profile', 'بيانات المحل'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const tabs = [['profile', 'بيانات المحل'], ['dash', 'لوحة المالك'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
   let body = '';
@@ -2213,6 +2213,35 @@ async function screenSettings(tab) {
           ${f('tax_rate', 'الضريبة %', 'number')}${f('service_rate', 'الخدمة %', 'number')}
           ${f('loyalty_earn_per', 'كل كام جنيه = نقطة', 'number')}${f('loyalty_point_value', 'قيمة النقطة بالجنيه', 'number')}
         </div></div>
+      </div></div>`;
+  } else if (tab === 'dash') {
+    const dp = await api('/dashboard-phone');
+    const phones = dp.phones || [];
+    body = `<div class="grid2">
+      <div class="panel"><h3>لوحة المالك على الموبايل</h3><div style="padding:12px">
+        <div class="note">الشاشة دي بتخلي موبايلك يشوف المحل من بره وهو مقفول على السيرفر. البرنامج هو اللي بيسأل السيرفر كل ثانيتين «فيه طلبات؟» ويرد من قاعدة بياناته، فالفرع نفسه مش مفتوح على النت ومفيش مبيعات بتتخزن على السيرفر.</div>
+        <div class="kv"><span>حالة اللوحة</span><b style="color:${dp.enabled ? '#2E9E5B' : '#B4242B'}">${dp.enabled ? 'شغالة' : 'مقفولة'}</b></div>
+        <div class="kv"><span>سيرفر الترخيص</span><b class="ltr" style="font-size:11px">${esc(dp.relay && dp.relay.url ? dp.relay.url : 'مش متظبط')}</b></div>
+        <div class="kv"><span>آخر سؤال للسيرفر</span><b style="font-size:11.5px">${esc(dp.last_poll ? String(dp.last_poll).replace('T', ' ').slice(0, 19) : 'لسه')}</b></div>
+        ${dp.last_error ? `<div class="note bad">${esc(dp.last_error)}</div>` : ''}
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn green" data-act="dash-code">${ICON.plus} كود ربط جديد</button>
+          ${dp.enabled ? '<button class="btn ghost" data-act="dash-off">إيقاف اللوحة</button>' : ''}
+        </div>
+      </div></div>
+      <div>
+        <div class="panel" style="margin-bottom:12px"><h3>كود الربط</h3><div style="padding:12px;text-align:center">
+          ${dp.code ? `<div style="font-size:34px;font-weight:800;letter-spacing:8px;direction:ltr;color:#1F2430">${esc(dp.code)}</div>
+            <p style="color:#6B7280;font-size:11.5px;margin:6px 0 0">الكود صالح لحد ${esc(String(dp.code_expires).replace('T', ' ').slice(0, 16))} · مرة واحدة بس</p>`
+            : '<div class="empty">مفيش كود شغال — اضغط «كود ربط جديد»</div>'}
+          ${dp.dashboard_url ? `<p style="margin:12px 0 4px;font-weight:700;font-size:12px">افتح اللينك ده على الموبايل:</p>
+            <div class="device" style="font-size:11px">${esc(dp.dashboard_url)}</div>` : ''}
+        </div></div>
+        <div class="panel"><h3>الموبايلات المربوطة <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">${phones.length}</span></h3>
+          <div style="padding:8px">
+            ${phones.length ? phones.map((ph) => `<div class="kv"><span>${esc(ph.name || 'موبايل')}<br><span style="color:#6B7280;font-size:11px">آخر ظهور ${esc(String(ph.last_seen || '').replace('T', ' ').slice(0, 16))}</span></span>
+              <button class="btn ghost" data-dash-revoke="${esc(ph.phone_id)}" style="padding:3px 9px;font-size:11px;color:#D8232B">فصل</button></div>`).join('') : '<div class="empty">مفيش موبايلات مربوطة</div>'}
+          </div></div>
       </div></div>`;
   } else if (tab === 'sub') {
     body = `<div class="grid2">
@@ -2281,6 +2310,18 @@ async function screenSettings(tab) {
     toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} ك.ب)`);
     screenSettings('backup');
   };
+  const dc = document.querySelector('[data-act="dash-code"]');
+  if (dc) dc.onclick = async () => {
+    try { await api('/dashboard-phone/code', { method: 'POST' }); toast('كود جديد جاهز — ادخله على الموبايل'); screenSettings('dash'); }
+    catch (e) { toast(e.message, true); }
+  };
+  const dOff = document.querySelector('[data-act="dash-off"]');
+  if (dOff) dOff.onclick = async () => { await api('/dashboard-phone/off', { method: 'POST' }); toast('اللوحة اتقفلت'); screenSettings('dash'); };
+  document.querySelectorAll('[data-dash-revoke]').forEach((b) => b.onclick = async () => {
+    if (!confirm('تفصل الموبايل ده؟ مش هيشوف المحل تاني.')) return;
+    try { await api('/dashboard-phone/revoke', { method: 'POST', body: { phone_id: b.dataset.dashRevoke } }); toast('الموبايل اتفصل'); screenSettings('dash'); }
+    catch (e) { toast(e.message, true); }
+  });
   const ls = document.querySelector('[data-act="lic-screen"]');
   if (ls) ls.onclick = () => go('#/license');
   const act = document.querySelector('[data-act="activate"]');

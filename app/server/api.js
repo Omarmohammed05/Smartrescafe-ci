@@ -13,6 +13,7 @@ const lan = require('../core/lan');
 const printService = require('../core/print/service');
 const { recalc } = require('../core/orders');
 const entities = require('../core/entities');
+const dash = require('../core/dashboard');
 
 const VERSION = require('../../package.json').version;
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -31,7 +32,7 @@ function permFor(method, p) {
   if (p.startsWith('/api/closings')) return write ? 'closing' : 'reports';
   if (p.startsWith('/api/profit')) return 'profit';
   if (p.startsWith('/api/customers')) return 'customers';
-  if (p.startsWith('/api/dashboard')) return null;
+  if (p === '/api/dashboard' || p.startsWith('/api/dashboard/list')) return null;
   if (p.startsWith('/api/complaints')) return 'customers';
   if (p.startsWith('/api/calls') || p.startsWith('/api/callcenter')) return 'customers';
   if (p.startsWith('/api/receipt-design')) return 'settings';
@@ -40,6 +41,7 @@ function permFor(method, p) {
   // the edit dialog asks for the whole registry and then checks each record's own permission
   if (p.startsWith('/api/entities')) return null;
   if (p.startsWith('/api/audit')) return 'settings';
+  if (p.startsWith('/api/dashboard-phone')) return 'settings';
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -406,6 +408,28 @@ function createServer(opts = {}) {
       const need = permFor(req.method, p);
       if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
 
+
+
+      // ---------------------------------------------------------------- owner dashboard on the phone
+      // The branch is never exposed: the app polls the relay for work and answers it here.
+      if (p === '/api/dashboard-phone' && req.method === 'GET') {
+        return json(res, 200, { ...dash.state(db), relay: relay.state(db) });
+      }
+      if (p === '/api/dashboard-phone/code' && req.method === 'POST') {
+        try { return json(res, 200, await dash.newCode(db, user.id)); }
+        catch (e) { return json(res, e.status || 400, { error: e.message }); }
+      }
+      if (p === '/api/dashboard-phone/revoke' && req.method === 'POST') {
+        const b = await readBody(req);
+        if (!b.phone_id) return json(res, 400, { error: 'حدد الموبايل' });
+        return json(res, 200, await dash.revoke(db, String(b.phone_id), user.id));
+      }
+      if (p === '/api/dashboard-phone/off' && req.method === 'POST') {
+        return json(res, 200, dash.off(db, user.id));
+      }
+      if (p === '/api/dashboard-phone/poll-now' && req.method === 'POST') {
+        return json(res, 200, await dash.pollOnce(db));
+      }
 
       // ---------------------------------------------------------------- every record: edit, delete, audit
       // One dialog for the whole app. The registry names the fields a record has and what
