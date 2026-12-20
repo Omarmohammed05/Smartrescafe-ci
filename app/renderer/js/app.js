@@ -45,6 +45,21 @@ function ctxMenu(x, y, items) {
 }
 
 // ------------------------------------------------------------------ form modal
+// Phone numbers, tax numbers, barcodes and codes are Latin digits. Inside Arabic text
+// a run like "0100 555 7788" is laid out right-to-left at run level and reads as
+// "7788 555 0100", so every one of them is isolated and laid out LTR.
+const LTR_FIELD = /phone|tel|tax|barcode|code|serial|ref|iban|vat|whats/i;
+const LRI = '\u2066';
+const PDI = '\u2069';
+function num(v) {
+  const t = v == null ? '' : String(v);
+  return t ? `<span class="ltr">${esc(t)}</span>` : '';
+}
+function iso(v) {
+  const t = v == null ? '' : String(v);
+  return t ? LRI + t + PDI : '';
+}
+
 function formModal({ title, fields, values = {}, submitLabel = 'حفظ', onSubmit }) {
   const root = $('#modal-root');
   root.innerHTML = `<div class="overlay"><div class="modal" style="width:520px">
@@ -66,7 +81,7 @@ function formModal({ title, fields, values = {}, submitLabel = 'حفظ', onSubmi
             <button type="button" class="btn ghost" data-pickphoto="${f.key}">اختار صورة</button>
             <span style="font-size:11px;color:#6B7280">JPG أو PNG، أقل من ١٫٥ ميجا</span>
           </div></div>`;
-        return `<div class="form-row"><label>${esc(f.label)}</label><input data-f="${f.key}" value="${esc(v)}" ${f.type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+        return `<div class="form-row"><label>${esc(f.label)}</label><input data-f="${f.key}" value="${esc(v)}" ${f.type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(f.key) && f.type !== 'number' ? 'dir="ltr"' : ''}></div>`;
       }).join('')}</div>
       <div id="fm-msg" style="margin-top:8px"></div>
     </div>
@@ -253,7 +268,7 @@ function shell(contentHtml, activeHref) {
       <button class="btn ghost" data-act="logout" style="padding:5px 10px">خروج</button>
     </div>
     <aside class="sidebar">
-      <div class="shop">${S.boot.settings.logo_data ? `<img src="${S.boot.settings.logo_data}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;display:block;margin-bottom:6px">` : ''}<b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span>${esc(S.boot.settings.restaurant_phone || '')}</span></div>
+      <div class="shop">${S.boot.settings.logo_data ? `<img src="${S.boot.settings.logo_data}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;display:block;margin-bottom:6px">` : ''}<b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span class="ltr">${esc(S.boot.settings.restaurant_phone || '')}</span></div>
       <nav>${sidebarItems().map((i) => `<a href="${i.href}" class="${i.href === activeHref ? 'active' : ''} ${i.soon ? 'locked' : ''}">${i.icon}<span>${i.label}</span>${i.soon ? `<span class="badge">${i.soon}</span>` : ''}</a>`).join('')}</nav>
     </aside>
     <div class="rail">
@@ -774,7 +789,7 @@ async function payModal() {
     <div class="body">
       <div class="form-row"><label>العميل</label><select id="pay-cust">
         <option value="">بدون عميل</option>
-        ${data.customers.map((c) => `<option value="${c.id}" ${order.customer_id === c.id ? 'selected' : ''}>${esc(c.name || 'بدون اسم')} · ${esc(c.phone || '')} · ${c.points} نقطة</option>`).join('')}
+        ${data.customers.map((c) => `<option value="${c.id}" ${order.customer_id === c.id ? 'selected' : ''}>${esc(c.name || 'بدون اسم')} · ${iso(c.phone || '')} · ${c.points} نقطة</option>`).join('')}
       </select></div>
       <div class="grand" style="border-radius:8px;border:2px solid #1F2430"><span>المطلوب</span><b id="due">${money(order.total)}</b></div>
       ${maxPoints > 0 ? `<div class="form-row" style="margin-top:10px"><label>استخدام نقاط (متاح ${maxPoints})</label>
@@ -1457,8 +1472,8 @@ async function screenHome() {
     if (!list.rows.length) return '<div class="empty">مفيش حاجة في القائمة دي</div>';
     if (filter === 'complaints') return list.rows.map((r) => `<div class="kv" data-entity="complaint:${r.id}"><span><b>${esc(r.name || 'بدون اسم')}</b> · ${esc((r.at || '').slice(0, 16))}<br><span style="color:#6B7280;font-size:11.5px">${esc(r.text)}</span></span>
       <b style="color:${r.status === 'open' ? '#D8232B' : '#2E9E5B'}">${r.status === 'open' ? 'مفتوحة' : 'اتقفلت'}</b></div>`).join('');
-    if (filter === 'new_customers') return list.rows.map((r) => `<div class="kv" data-entity="customer:${r.id}"><span><b>${esc(r.name || 'بدون اسم')}</b> · ${esc(r.phone || '')}</span><b>${r.points} نقطة</b></div>`).join('');
-    if (filter === 'riders') return list.rows.map((r) => `<div class="kv" data-entity="driver:${r.id}"><span><b>${esc(r.name)}</b> · ${esc(r.phone || '')}</span><span>${esc(r.zone_name || 'كل المناطق')}</span></div>`).join('');
+    if (filter === 'new_customers') return list.rows.map((r) => `<div class="kv" data-entity="customer:${r.id}"><span><b>${esc(r.name || 'بدون اسم')}</b> · ${num(r.phone || '')}</span><b>${r.points} نقطة</b></div>`).join('');
+    if (filter === 'riders') return list.rows.map((r) => `<div class="kv" data-entity="driver:${r.id}"><span><b>${esc(r.name)}</b> · ${num(r.phone || '')}</span><span>${esc(r.zone_name || 'كل المناطق')}</span></div>`).join('');
     return list.rows.map((r) => `<div class="kv" data-entity="order:${r.id}" style="cursor:pointer"><span><b>#${esc(r.number)}</b> · ${esc(r.customer_name || r.table_name || typeAr[r.type] || r.type)}<br>
       <span style="color:#6B7280;font-size:11.5px">${esc((r.created_at || '').slice(0, 16))} · ${esc(typeAr[r.type] || r.type)}</span></span><b>${money(r.total)}</b></div>`).join('');
   };
@@ -1549,7 +1564,7 @@ async function screenCustomers() {
     <div class="grid-hd" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px"><span>الاسم</span><span>التليفون</span><span>نقاط</span><span>رصيد آجل</span><span>فواتير</span><span>آخر زيارة</span><span></span></div>
     ${data.customers.length ? data.customers.map((c) => `<div class="olist-row" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px" data-entity="customer:${c.id}">
       <span style="font-weight:700">${esc(c.name || 'بدون اسم')}</span>
-      <span class="num">${esc(c.phone || '—')}</span>
+      <span class="num ltr">${esc(c.phone || '—')}</span>
       <span class="num" style="color:#484283;font-weight:800">${c.points}</span>
       <span class="num" style="color:${Number(c.balance) > 0 ? '#D8232B' : '#6B7280'};font-weight:700">${money(c.balance)}</span>
       <span class="num">${c.orders || 0}</span>
@@ -1628,7 +1643,7 @@ async function screenReservations() {
     ${data.reservations.length ? data.reservations.map((r) => `<div class="olist-row" style="grid-template-columns:90px 1fr 130px 70px 110px 130px 30px" data-entity="reservation:${r.id}">
       <span class="num">${esc((r.at || '').slice(11, 16))}</span>
       <span style="font-weight:700">${esc(r.name)}${r.notes ? ` <span style="color:#6B7280;font-weight:400;font-size:11px">· ${esc(r.notes)}</span>` : ''}</span>
-      <span class="num">${esc(r.phone || '—')}</span>
+      <span class="num ltr">${esc(r.phone || '—')}</span>
       <span class="num">${r.party}</span>
       <span>${esc(r.table_name || '—')}</span>
       <span style="font-weight:700;color:${r.status === 'booked' ? '#484283' : r.status === 'seated' ? '#2E9E5B' : '#6B7280'}">${st[r.status] || r.status}</span>
@@ -1703,7 +1718,7 @@ async function screenDelivery() {
       </div>
       <div class="panel"><h3>الدرايفرز</h3>
         ${d.drivers.length ? d.drivers.map((x) => `<div class="kv" data-entity="driver:${x.id}"><span style="font-weight:700">${esc(x.name)}</span>
-          <span>${esc(x.phone || '—')}</span></div>`).join('') : '<div class="empty">مفيش درايفرز</div>'}
+          <span class="ltr">${esc(x.phone || '—')}</span></div>`).join('') : '<div class="empty">مفيش درايفرز</div>'}
       </div>
     </div>
   </div></div>`;
@@ -1836,7 +1851,7 @@ function logoBox(logo) {
 }
 
 function profileFields(s) {
-  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
   return `${f('restaurant_name', 'اسم المحل')}${f('restaurant_phone', 'التليفون')}${f('restaurant_address', 'العنوان')}
     ${f('tax_number', 'الرقم الضريبي (اختياري)')}${f('currency', 'العملة')}${f('receipt_footer', 'تذييل الفاتورة')}`;
 }
@@ -1906,7 +1921,7 @@ async function screenSettings(tab) {
   tab = tab || 'profile';
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
-  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''}></div>`;
+  const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
   const tabs = [['profile', 'بيانات المحل'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
@@ -1958,7 +1973,7 @@ async function screenSettings(tab) {
       </div>
       <div class="panel"><h3>بيانات المحل في النسخة</h3><div style="padding:12px">
         <div class="kv"><span>اسم المحل</span><b>${esc(s.restaurant_name || '—')}</b></div>
-        <div class="kv"><span>التليفون</span><b>${esc(s.restaurant_phone || '—')}</b></div>
+        <div class="kv"><span>التليفون</span><b class="ltr">${esc(s.restaurant_phone || '—')}</b></div>
         <div class="kv"><span>العنوان</span><b>${esc(s.restaurant_address || '—')}</b></div>
         <div class="kv"><span>اللوجو</span><b>${s.logo_data ? 'متسجل' : 'مفيش'}</b></div>
         <div class="kv"><span>آخر نسخة</span><b>${bk.backups[0] ? esc(bk.backups[0].file) : '—'}</b></div>
@@ -2283,7 +2298,7 @@ async function screenInvoices(params) {
         <span class="num">#${esc(v.number || v.id)}</span>
         <span class="num">${esc((v.closed_at || v.created_at || '').slice(0, 16))}</span>
         <span>${typeAr[v.type] || esc(v.type)}</span>
-        <span>${esc(v.customer_name || v.table_name || '—')}${v.customer_phone ? ` <span style="color:#6B7280;font-size:11px">${esc(v.customer_phone)}</span>` : ''}</span>
+        <span>${esc(v.customer_name || v.table_name || '—')}${v.customer_phone ? ` <span class="ltr" style="color:#6B7280;font-size:11px">${esc(v.customer_phone)}</span>` : ''}</span>
         <span>${esc((v.methods || '').split(',').filter(Boolean).map((m) => methodAr[m] || m).join(' + ') || '—')}</span>
         <span class="t">${money(v.total)}</span>
         <span class="num">${v.lines}</span></div>`).join('')

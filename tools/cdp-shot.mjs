@@ -277,6 +277,13 @@ await shot('39-role-blocked'); made.push('39-role-blocked');
 await goto('#/tables', 2200);
 await shot('40-waiter-nav'); made.push('40-waiter-nav');
 
+// the printed receipt as the HTML path renders it: shop phone, tax number, logo
+const paidId = await fetch(`http://127.0.0.1:${PORT}/api/invoices?limit=1`, { headers: { 'x-token': token } })
+  .then((r) => r.json()).then((d) => d.invoices[0].id);
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/api/receipt/${paidId}.html?width=80&t=${token}` });
+await sleep(2400);
+await shot('47-receipt'); made.push('47-receipt');
+
 console.log(made.join('\n'));
 ws.close();
 chrome.kill('SIGKILL');

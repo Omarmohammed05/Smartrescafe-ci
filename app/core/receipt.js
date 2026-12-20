@@ -103,7 +103,13 @@ function toHtml(model, opts = {}) {
       <span class="p">${esc(it.unit)}</span>
       <span class="t">${esc(it.total)}</span>
     </div>`).join('');
-  const num = (v) => (/^[\d#\/:.,\- ]+$/.test(String(v)) ? `<span class="num">${esc(v)}</span>` : esc(v));
+  // Any Latin digit run (a phone, a tax number, a date) gets its own LTR box: inside the
+  // RTL receipt a plain "0100 555 7788" would print as "7788 555 0100".
+  const num = (v) => {
+    const t = String(v == null ? '' : v);
+    if (!/\d/.test(t)) return esc(t);
+    return esc(t).replace(/([+\d][\d\s()\/+:.-]*\d)/g, (m) => `<span class="num">${m}</span>`);
+  };
   const meta = model.meta.map((m) => `<div class="meta"><b>${esc(m.label)}</b>${num(m.value)}</div>`).join('');
   const totals = model.totals.map((t) => `<div class="tot${t.bold ? ' b' : ''}${t.big ? ' big' : ''}"><b>${esc(t.label)}</b><span>${esc(t.value)}</span></div>`).join('');
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
@@ -134,8 +140,8 @@ function toHtml(model, opts = {}) {
   ${model.shop.showLogo && model.shop.logo ? `<div class="logo" style="background:none"><img src="${model.shop.logo}" alt="" style="width:64px;height:64px;object-fit:contain"></div>` : model.shop.showLogo ? `<div class="logo"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>` : ''}
   <h1>${esc(model.shop.name)}</h1>
   ${model.shop.address ? `<p class="sub">${esc(model.shop.address)}</p>` : ''}
-  ${model.shop.phone ? `<p class="sub">${esc(model.shop.phone)}</p>` : ''}
-  ${model.shop.taxNumber ? `<p class="sub">س.ت ${esc(model.shop.taxNumber)}</p>` : ''}
+  ${model.shop.phone ? `<p class="sub">${num(model.shop.phone)}</p>` : ''}
+  ${model.shop.taxNumber ? `<p class="sub">س.ت ${num(model.shop.taxNumber)}</p>` : ''}
   <hr>
   ${meta}
   <hr>

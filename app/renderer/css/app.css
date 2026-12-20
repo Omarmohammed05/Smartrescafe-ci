@@ -267,3 +267,8 @@ input,select,textarea{font-family:inherit;font-size:inherit}
 .now-row .mins{color:#F2C230;font-weight:800}
 
 .pos .summary{overflow:auto}
+
+/* Latin digit runs (phones, tax numbers, codes) keep their own direction inside Arabic */
+.ltr{direction:ltr;unicode-bidi:isolate;text-align:right}
+input[dir="ltr"],textarea[dir="ltr"]{direction:ltr;text-align:right;unicode-bidi:plaintext}
+.kv b.ltr,.sidebar .shop span.ltr{display:inline-block}

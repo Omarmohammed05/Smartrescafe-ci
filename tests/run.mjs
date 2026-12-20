@@ -989,6 +989,15 @@ const waiterInv = await fetch(`${base}/api/invoices`, { headers: { 'x-token': wt
 eq('invoices: a waiter without the reports permission is refused', waiterInv.status, 403);
 
 
+
+// ------------------------------------------------------------------ digit direction (bidi)
+await call('PATCH', '/api/settings', { restaurant_phone: '0100 555 7788', tax_number: '123-456-789', receipt_show_tax_number: true }, tok);
+const bidiHtml = await (await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`)).text();
+check('bidi: the shop phone prints inside an LTR box', bidiHtml.includes('<span class="num">0100 555 7788</span>'), 'phone not isolated');
+check('bidi: the tax number prints inside an LTR box', bidiHtml.includes('<span class="num">123-456-789</span>'), 'tax number not isolated');
+check('bidi: dates keep their order too', /<span class="num">\d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/span>/.test(bidiHtml), 'date not isolated');
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 
