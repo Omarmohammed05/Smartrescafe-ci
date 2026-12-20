@@ -262,6 +262,7 @@ function sidebarItems() {
     { href: '#/delivery', icon: ICON.cart, label: 'التوصيل', perm: 'delivery' },
     { href: '#/staff', icon: ICON.staff, label: 'الموظفين والورديات', perm: 'staff' },
     { href: '#/roles', icon: ICON.lock, label: 'الصلاحيات', perm: 'staff' },
+    { href: '#/audit', icon: ICON.reports, label: 'سجل التعديلات', perm: 'settings' },
     { href: '#/settings', icon: ICON.settings, label: 'الإعدادات', perm: 'settings' },
     { href: '#/printers', icon: ICON.printer, label: 'الطابعات', perm: 'settings' },
     { href: '#/receipt-designer', icon: ICON.reports, label: 'تصميم الفاتورة', perm: 'settings' },
@@ -354,7 +355,8 @@ async function screenTables() {
     <button class="btn amber" data-act="refresh">تحديث</button>
   </div>
   <div class="tables-wrap">
-    <div class="area-tabs">${data.areas.map((a) => `<button data-area="${esc(a.name)}" class="${a.name === area ? 'active' : ''}">${esc(a.name)}</button>`).join('')}</div>
+    <div class="area-tabs">${data.areas.map((a) => `<button data-area="${esc(a.name)}" data-entity="area:${a.id}" class="${a.name === area ? 'active' : ''}">${esc(a.name)}</button>`).join('')}
+      <button data-act="new-area" title="منطقة جديدة" style="font-weight:800">+</button></div>
     <div class="table-grid" id="tgrid">
       ${list.map((t) => `<div class="ttile ${t.status} ${t.shape}" data-id="${t.id}" data-entity="table:${t.id}">
         <span class="tag">${t.status === 'occupied' ? 'مشغول' : t.status === 'reserved' ? 'محجوز' : t.status === 'cleaning' ? 'تنظيف' : 'فاضي'}</span>
@@ -380,6 +382,7 @@ async function screenTables() {
     S.order = r.order; go('#/pos');
   });
   document.querySelector('[data-act="new-table"]').onclick = () => editTable(null, data.areas);
+  document.querySelector('[data-act="new-area"]').onclick = () => entityEdit('area');
   document.querySelector('[data-act="new-delivery"]').onclick = () => formModal({
     title: 'طلب دليفري',
     fields: [
@@ -569,6 +572,7 @@ const ENTITY = {
     ], load: async (id) => (await api('/calls')).calls.find((y) => y.id === id) },
   invoice: { menu: (inv) => [
       { id: 'view', icon: ICON.reports, label: 'عرض الفاتورة', action: () => openInvoice(inv.id) },
+      { id: 'pays', icon: ICON.pay, label: 'الدفعات على الفاتورة', action: () => paymentsModal(inv.id) },
       { id: 'print', icon: ICON.printer, label: 'طباعة', action: () => api('/orders/' + inv.id + '/print', { method: 'POST' }).then((r) => toastPrint(r)) },
       { id: 'copy', icon: ICON.orders, label: 'انسخ رقم الفاتورة', action: () => { navigator.clipboard && navigator.clipboard.writeText(String(inv.number || inv.id)); toast('اتنسخ: ' + (inv.number || inv.id)); } },
     ], load: async (id) => (await api('/orders/' + id)).order },
@@ -610,16 +614,140 @@ async function dbItem(id) {
   return itemCache[id];
 }
 
+
+// ------------------------------------------------------------------ full edit layer
+// The server owns the list of fields every record has and what deleting it means (erased
+// or archived, and why). This layer turns that list into one dialog the whole app shares,
+// so every record on every screen can be edited field by field, deleted or archived, and
+// every one of those changes is written to the audit log with the old value next to the new.
+let ENT_SPECS = null;
+async function entitySpecs(refresh) {
+  if (!ENT_SPECS || refresh) ENT_SPECS = (await api('/entities')).entities;
+  return ENT_SPECS;
+}
+// a few screens call the same record something else
+const KIND_ENTITY = { staff: 'user', stock: 'stock_item', line: 'order_item', ticket: 'order_item', invoice: 'order' };
+
+async function entitySpecOf(kind) {
+  const name = KIND_ENTITY[kind] || kind;
+  const list = await entitySpecs().catch(() => []);
+  return list.find((s) => s.key === name) || null;
+}
+
+function fieldToForm(f) {
+  if (f.type === 'select') return { key: f.col, label: f.label, type: 'select', options: (f.options || []).map(([value, label]) => ({ value, label })) };
+  if (f.type === 'bool') return { key: f.col, label: f.label, type: 'check', hint: 'مفعّل' };
+  if (f.type === 'textarea') return { key: f.col, label: f.label, type: 'textarea' };
+  if (f.type === 'number') return { key: f.col, label: f.label, type: 'number' };
+  if (f.type === 'ref') return { key: f.col, label: f.label, type: 'select',
+    options: [{ value: '', label: '— بدون —' }, ...(f.refOptions || []).map((o) => ({ value: o.id, label: o.label }))] };
+  if (f.type === 'photo') return { key: f.col, label: f.label, type: 'photo' };
+  return { key: f.col, label: f.label };
+}
+
+// One dialog for every record: every field the registry lists, saved through the audit-
+// writing route, then the screen behind it redrawn so the change shows immediately.
+async function entityEdit(kind, id) {
+  const name = KIND_ENTITY[kind] || kind;
+  const spec = await entitySpecOf(kind);
+  if (!spec) return toast('النوع ده مفيش ليه شاشة تعديل', true);
+  let row = {};
+  let history = [];
+  try {
+    const r = await api('/entities/' + name + (id ? '/' + id : ''));
+    row = r.row || {}; history = r.history || [];
+  } catch (e) { return toast(e.message, true); }
+  const fields = spec.fields.filter((f) => f.type !== 'perms').map(fieldToForm);
+  if (spec.fields.some((f) => f.type === 'perms')) toast('الصلاحيات بتتعدل من شاشة الصلاحيات');
+  const values = {};
+  for (const f of fields) values[f.key] = row[f.key] == null ? '' : row[f.key];
+  const root = $('#modal-root');
+  formModal({
+    title: (id ? 'تعديل ' : '') + spec.label + (id ? ' #' + id : ''),
+    fields, values, submitLabel: 'حفظ التعديل',
+    onSubmit: async (v, photos) => {
+      const body = { ...v, ...(photos || {}) };
+      for (const f of fields) {
+        if (f.type === 'number' && body[f.key] === '') body[f.key] = null;
+      }
+      try {
+        const r = await api('/entities/' + name + (id ? '/' + id : ''), { method: (id || !spec.create) ? 'PATCH' : 'POST', body });
+        itemCache = {};
+        toast('اتحفظ — ' + (r.changed ? r.changed.length + ' حقل اتغير' : 'سجل جديد'));
+        if (name === 'settings') await boot();
+        go(location.hash || '#/home');
+      } catch (e) { toast(e.message, true); throw e; }
+    },
+  });
+  if (id && history.length) {
+    const foot = root.querySelector('.modal .foot');
+    if (foot) {
+      const b = el(`<button class="btn ghost" style="margin-inline-start:auto">سجل التعديلات (${history.length})</button>`);
+      b.onclick = () => entityHistory(kind, id);
+      foot.insertBefore(b, foot.firstChild);
+    }
+  }
+}
+
+async function entityHistory(kind, id) {
+  const name = KIND_ENTITY[kind] || kind;
+  const spec = await entitySpecOf(kind);
+  let r;
+  try { r = await api('/entities/' + name + '/' + id); } catch (e) { return toast(e.message, true); }
+  const rows = (r.history || []).map((h) => `<div style="border-bottom:1px solid #EDEFF4;padding:8px 0">
+      <div style="display:flex;gap:8px;align-items:baseline"><b style="font-size:12px">${esc(h.action_ar)}</b>
+        <span style="color:#6B7280;font-size:11px">${esc(String(h.at).replace('T', ' ').slice(0, 16))} · ${esc(h.user_name)}</span></div>
+      ${h.changes && h.changes.length ? `<div style="margin-top:4px;font-size:11.5px;color:#3A4051">${h.changes.map((c) =>
+        `<div>${esc(c.label || c.col)}: <span style="color:#B4242B;text-decoration:line-through">${esc(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46;font-weight:700">${esc(c.to == null ? '—' : c.to)}</span></div>`).join('')}</div>` : ''}
+    </div>`).join('');
+  openModal('سجل تعديلات ' + (spec ? spec.label : name) + ' #' + id,
+    `<div class="note">السجل ده بيتكتب لوحده ومحدش يقدر يعدل فيه.</div>
+     ${rows || '<div class="empty">مفيش تعديلات مسجلة على السجل ده</div>'}`, 620);
+}
+
+async function entityDelete(kind, id) {
+  const name = KIND_ENTITY[kind] || kind;
+  const spec = await entitySpecOf(kind);
+  if (!spec) return toast('النوع ده مفيش ليه شاشة حذف', true);
+  if (!spec.deletable) return toast(spec.deleteNote || 'السجل ده مش بيتمسح', true);
+  if (!confirm(`${spec.deleteNote ? spec.deleteNote + '\n\n' : ''}تحذف ${spec.label} #${id}؟`)) return;
+  try {
+    const r = await api('/entities/' + name + '/' + id, { method: 'DELETE' });
+    itemCache = {};
+    toast(r.deleted ? 'اتمسح — والسجل محفوظ في سجل التعديلات' : (r.reversed ? 'اتعكست واتأرشفت' : (r.voided ? 'اتلغى ومش اتمسح' : 'اتأرشف — مش اتمسح')));
+    go(location.hash || '#/home');
+  } catch (e) { toast(e.message, true); }
+}
+
+// the two entries every record answers to, wherever it appears
+async function genericMenuItems(kind, id) {
+  const spec = await entitySpecOf(kind).catch(() => null);
+  if (!spec) return [];
+  const items = [
+    { id: 'edit-all', icon: ICON.settings, label: 'تعديل كل الحقول', action: () => entityEdit(kind, id) },
+    { id: 'history', icon: ICON.reports, label: 'سجل التعديلات', action: () => entityHistory(kind, id) },
+  ];
+  if (spec.deletable) items.push({ id: 'del-any', icon: ICON.lock, label: 'حذف / أرشفة', action: () => entityDelete(kind, id) });
+  return items;
+}
+
 document.addEventListener('contextmenu', async (e) => {
   const host = e.target.closest('[data-entity]');
   if (!host) return;
-  e.preventDefault();
   const [kind, id] = host.dataset.entity.split(':');
   const spec = ENTITY[kind];
-  if (!spec) return;
-  const row = await spec.load(Number(id));
+  e.preventDefault();
+  let row = null;
+  try {
+    row = spec ? await spec.load(Number(id))
+      : (await api('/entities/' + (KIND_ENTITY[kind] || kind) + '/' + Number(id))).row;
+  } catch { row = null; }
   if (!row) return;
-  ctxMenu(e.clientX, e.clientY, spec.menu(row));
+  const items = spec ? spec.menu(row) : [];
+  const extra = await genericMenuItems(kind, Number(id));
+  if (extra.length) items.push({ sep: true }, ...extra);
+  if (!items.length) return;
+  ctxMenu(e.clientX, e.clientY, items);
 });
 
 // ------------------------------------------------------------------ POS
@@ -1347,14 +1475,14 @@ async function modifiersModal(itemId, itemName) {
     root.innerHTML = `<div class="overlay"><div class="modal" style="width:600px">
       <header><h2>إضافات ${esc(itemName)}</h2><button class="x" data-close>×</button></header>
       <div class="body">
-        ${groups.map((g) => `<div class="panel" style="margin-bottom:10px">
+        ${groups.map((g) => `<div class="panel" style="margin-bottom:10px" data-entity="modifier_group:${g.id}">
           <h3 style="display:flex;align-items:center;gap:8px">${esc(g.name)}
             <span style="font-weight:600;font-size:11px;color:#6B7280">${g.required ? 'إجباري' : 'اختياري'} · أقصى ${g.max_select}</span>
             <span style="margin-inline-start:auto;display:flex;gap:6px">
               <button class="btn ghost" data-gedit="${g.id}" style="padding:2px 8px;font-size:11px">تعديل</button>
               <button class="btn ghost" data-gdel="${g.id}" style="padding:2px 8px;font-size:11px;color:#D8232B">حذف</button>
             </span></h3>
-          ${g.options.map((o) => `<div class="kv"><span>${esc(o.name)}</span>
+          ${g.options.map((o) => `<div class="kv" data-entity="modifier:${o.id}"><span>${esc(o.name)}</span>
             <span style="display:flex;gap:8px;align-items:center"><b>${o.price ? '+' + money(o.price) : 'مجاناً'}</b>
               <button class="btn ghost" data-oedit="${o.id}" style="padding:1px 7px;font-size:10.5px">تعديل</button>
               <button class="btn ghost" data-odel="${o.id}" style="padding:1px 7px;font-size:10.5px;color:#D8232B">حذف</button></span></div>`).join('') || '<div class="empty">مفيش اختيارات</div>'}
@@ -1424,8 +1552,8 @@ async function screenReports() {
   const day = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
   const from = range === 'today' ? day + ' 00:00:00' : range === '7' ? shiftDays(7) : shiftDays(30);
   const q = `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(day + ' 23:59:59')}`;
-  const [sum, items, hours, closings] = await Promise.all([
-    api('/reports/summary' + q), api('/reports/items' + q), api('/reports/hours?date=' + day), api('/closings'),
+  const [sum, items, hours, closings, exp] = await Promise.all([
+    api('/reports/summary' + q), api('/reports/items' + q), api('/reports/hours?date=' + day), api('/closings'), api('/expenses?date=' + day),
   ]);
   const maxHour = Math.max(1, ...hours.hours.map((h) => h.total));
   const payAr = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل' };
@@ -1465,6 +1593,14 @@ async function screenReports() {
         <span style="font-weight:700">${esc(i.name)}</span><span class="num">${i.qty}</span><span class="num">${money(i.revenue)}</span>
         <span class="num">${money(i.cost)}</span><span class="num" style="color:#2E9E5B;font-weight:800">${money(i.profit)}</span></div>`).join('') || '<div class="empty">مفيش مبيعات في الفترة دي</div>'}
     </div>
+    <div class="panel" style="margin-top:12px"><h3>مصروفات اليوم
+        <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">كليك يمين على أي مصروف = تعديل / حذف</span>
+        <button class="btn ghost" data-act="new-expense" style="margin-inline-start:8px;padding:3px 9px;font-size:11px">+ مصروف</button></h3>
+      ${exp.expenses.length ? exp.expenses.map((x) => `<div class="kv" data-entity="expense:${x.id}" style="cursor:context-menu">
+        <span>${esc((x.at || '').slice(11, 16))} · ${esc(x.category || 'مصروف')}${x.note ? ' — ' + esc(x.note) : ''}${x.active ? '' : ' <span style="color:#B4242B;font-size:10.5px">مؤرشف</span>'}</span>
+        <b style="color:#D8232B">${money(x.amount)}</b></div>`).join('') || '<div class="empty">مفيش مصروفات النهاردة</div>' : ''}
+      ${exp.expenses.length ? `<div class="kv" style="background:#F4F5F8"><span><b>الإجمالي</b></span><b>${money(exp.expenses.filter((x) => x.active !== 0).reduce((a, b) => a + Number(b.amount), 0))}</b></div>` : ''}
+    </div>
     ${closings.closings.length ? `<div class="panel" id="closings-panel" style="margin-top:12px"><h3>آخر الإغلاقات</h3>
       ${closings.closings.slice(0, 4).map((c) => `<div class="kv"><span>${esc((c.at || '').slice(0, 16))} · ${c.kind === 'shift' ? 'وردية' : 'يوم'}</span>
         <span>متوقع <b>${money(c.data ? c.data.expected_cash : 0)}</b> · موجود <b>${money(c.data ? c.data.counted_cash : 0)}</b>
@@ -1478,6 +1614,13 @@ async function screenReports() {
       body: JSON.stringify({ from, to: day + ' 23:59:59' }) }).then((x) => x.json());
     toastPrint(r);
   };
+  const newExp = document.querySelector('[data-act="new-expense"]');
+  if (newExp) newExp.onclick = () => formModal({
+    title: 'مصروف نقدي',
+    fields: [{ key: 'category', label: 'البند' }, { key: 'amount', label: 'المبلغ', type: 'number' }, { key: 'note', label: 'ملاحظات' }],
+    values: { category: 'مصروف', amount: 0 },
+    onSubmit: async (v) => { await api('/expenses', { method: 'POST', body: v }); toast('المصروف اتسجل'); screenReports(); },
+  });
   document.querySelector('[data-act="close-day"]').onclick = async () => {
     const pv = await api('/closings/preview');
     formModal({
@@ -1538,8 +1681,13 @@ async function screenPurchases() {
         </div>
       </div>
     </div>
-    <div class="panel"><h3>آخر فواتير الشراء</h3>
-      ${pur.purchases.length ? pur.purchases.map((x) => `<div class="kv"><span>${esc((x.at || '').slice(0, 10))} · ${esc(x.supplier_name || '—')}</span><b>${money(x.total)}</b></div>`).join('') : '<div class="empty">مفيش فواتير</div>'}
+    <div class="panel"><h3>آخر فواتير الشراء <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">كليك يمين = تعديل / أرشفة</span></h3>
+      ${pur.purchases.length ? pur.purchases.map((x) => `<div class="kv" data-entity="purchase:${x.id}" style="cursor:context-menu"><span>${esc((x.at || '').slice(0, 10))} · ${esc(x.supplier_name || '—')}
+        ${x.status === 'reversed' ? '<span style="color:#B4242B;font-size:10.5px">معكوسة</span>' : ''}</span><b>${money(x.total)}</b></div>`).join('') : '<div class="empty">مفيش فواتير</div>'}
+      <div style="border-top:1px solid #EDEFF4;margin-top:8px;padding-top:8px">
+        <div style="font-weight:800;font-size:12px;margin-bottom:4px">الموردين</div>
+        ${sup.suppliers.length ? sup.suppliers.map((x) => `<div class="kv" data-entity="supplier:${x.id}" style="cursor:context-menu"><span>${esc(x.name)}${x.active ? '' : ' <span style="color:#B4242B;font-size:10.5px">مؤرشف</span>'}</span><b class="ltr" style="font-size:11px">${esc(x.phone || '—')}</b></div>`).join('') : '<div class="empty">مفيش موردين</div>'}
+      </div>
     </div>
   </div></div>`;
   mountShell(html, '#/purchases');
@@ -1668,17 +1816,19 @@ async function screenHome() {
 // ------------------------------------------------------------------ customers & loyalty
 async function screenCustomers() {
   const q = S.custQuery || '';
-  const data = await api('/customers' + (q ? '?q=' + encodeURIComponent(q) : ''));
+  const all = !!S.custAll;
+  const data = await api('/customers?all=' + (all ? '1' : '0') + (q ? '&q=' + encodeURIComponent(q) : ''));
   const html = `<div class="strip">
     <span class="stat">عملاء <b>${data.customers.length}</b></span>
     <div class="spacer"></div>
     <input id="cust-q" placeholder="دور بالاسم أو التليفون" value="${esc(q)}" style="width:230px;padding:6px 8px;border-radius:6px;border:1px solid #D9DCE6">
+    <button class="btn ${all ? 'green' : 'ghost'}" data-act="show-archived">${all ? 'كل العملاء' : 'المؤرشفين'}</button>
     <button class="btn lime" data-act="new-customer">${ICON.plus} عميل جديد</button>
   </div>
   <div class="page"><div class="panel"><h3>العملاء والولاء</h3>
     <div class="grid-hd" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px"><span>الاسم</span><span>التليفون</span><span>نقاط</span><span>رصيد آجل</span><span>فواتير</span><span>آخر زيارة</span><span></span></div>
-    ${data.customers.length ? data.customers.map((c) => `<div class="olist-row" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px" data-entity="customer:${c.id}">
-      <span style="font-weight:700">${esc(c.name || 'بدون اسم')}</span>
+    ${data.customers.length ? data.customers.map((c) => `<div class="olist-row" style="grid-template-columns:1fr 130px 80px 100px 70px 140px 30px;${c.active ? '' : 'opacity:.6'}" data-entity="customer:${c.id}">
+      <span style="font-weight:700">${esc(c.name || 'بدون اسم')}${c.active ? '' : ' <span style="color:#B4242B;font-size:10.5px">مؤرشف</span>'}</span>
       <span class="num ltr">${esc(c.phone || '—')}</span>
       <span class="num" style="color:#484283;font-weight:800">${c.points}</span>
       <span class="num" style="color:${Number(c.balance) > 0 ? '#D8232B' : '#6B7280'};font-weight:700">${money(c.balance)}</span>
@@ -1690,6 +1840,7 @@ async function screenCustomers() {
   const qi = document.querySelector('#cust-q');
   qi.oninput = () => { S.custQuery = qi.value; clearTimeout(S.custTimer); S.custTimer = setTimeout(() => screenCustomers(), 350); };
   document.querySelector('[data-act="new-customer"]').onclick = () => customerForm(null);
+  document.querySelector('[data-act="show-archived"]').onclick = () => { S.custAll = !all; screenCustomers(); };
   document.querySelectorAll('[data-entity^="customer:"]').forEach((r) => r.onclick = async () => {
     const id = Number(r.dataset.entity.split(':')[1]);
     customerForm((await api('/customers/' + id)).customer);
@@ -1890,7 +2041,7 @@ async function screenRoles() {
     <button class="btn lime" data-act="new-role">${ICON.plus} دور جديد</button>
   </div>
   <div class="page"><div class="grid2">
-    <div>${data.roles.map((r) => `<div class="panel" style="margin-bottom:12px"><h3>${esc(r.name)} ${r.builtin ? '<span style="font-size:10px;color:#6B7280">أساسي</span>' : ''}
+    <div>${data.roles.map((r) => `<div class="panel" style="margin-bottom:12px" data-entity="role:${r.id}"><h3>${esc(r.name)} ${r.builtin ? '<span style="font-size:10px;color:#6B7280">أساسي</span>' : ''}
         <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">${r.users} موظف</span></h3>
       <div style="padding:10px">
         <div style="display:flex;flex-wrap:wrap;gap:2px">
@@ -1903,7 +2054,7 @@ async function screenRoles() {
         </div>
       </div></div>`).join('')}</div>
     <div class="panel"><h3>الموظفين والأدوار</h3>
-      ${users.users.map((u) => `<div class="kv"><span style="font-weight:700">${esc(u.name)}</span>
+      ${users.users.map((u) => `<div class="kv" data-entity="staff:${u.id}"><span style="font-weight:700">${esc(u.name)}</span>
         <select data-userrole="${u.id}" style="padding:4px;border-radius:5px;border:1px solid #D9DCE6">
           ${data.roles.map((r) => `<option value="${r.id}" ${String(r.id) === String(u.role_id) || (!u.role_id && r.name === u.role) ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
         </select></div>`).join('')}
@@ -2311,7 +2462,11 @@ async function screenStaff() {
     <div class="spacer"></div>
     <button class="btn lime" data-act="new-staff">موظف جديد</button>
     ${boot.shift ? '<button class="btn red" data-act="close-shift">قفل الوردية</button>' : '<button class="btn amber" data-act="open-shift">فتح وردية</button>'}</div>
-  <div class="page"><div class="panel"><h3>الموظفين</h3>
+  <div class="page"><div class="panel" style="margin-bottom:12px"><h3>آخر الورديات <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">كليك يمين = تعديل</span></h3>
+    ${(boot.shifts || []).length ? boot.shifts.map((sh) => `<div class="kv" data-entity="shift:${sh.id}" style="cursor:context-menu">
+      <span>${esc(String(sh.opened_at).slice(0, 16))} · ${esc(sh.user_name || '')}</span>
+      <b style="font-size:11.5px">${sh.status === 'open' ? 'مفتوحة' : 'مقفولة'} · ${money(sh.opening_cash)}</b></div>`).join('') : '<div class="empty">مفيش ورديات مسجلة</div>'}
+  </div><div class="panel"><h3>الموظفين</h3>
     <div class="grid-hd olist-hd" style="grid-template-columns:1fr 150px 110px 90px"><span>الاسم</span><span>الدور</span><span>الحالة</span><span></span></div>
     ${staff.map((u) => `<div class="olist-row" style="grid-template-columns:1fr 150px 110px 90px" data-entity="staff:${u.id}" data-staff="${u.id}">
       <span style="font-weight:700">${esc(u.name)}</span><span>${roles[u.role] || u.role}</span>
@@ -2352,6 +2507,67 @@ async function screenStaff() {
       toast(`الوردية اتقفلت. المتوقع ${money(r.expected)}`);
       screenStaff();
     },
+  });
+}
+
+
+// ------------------------------------------------------------------ audit log
+// Every edit, delete, archive, payment and login the app records, in one read-only screen.
+// Nothing here can be changed: the log is append-only in the database itself.
+async function screenAudit(params) {
+  const q = params || {};
+  const qs = new URLSearchParams();
+  if (q.entity) qs.set('entity', q.entity);
+  if (q.user) qs.set('user', q.user);
+  if (q.q) qs.set('q', q.q);
+  if (q.from) qs.set('from', q.from);
+  if (q.to) qs.set('to', q.to);
+  const data = await api('/audit' + (qs.toString() ? '?' + qs.toString() : ''));
+  const when = (t) => esc(String(t || '').replace('T', ' ').slice(0, 16));
+  const html = `<div class="strip">
+    <span class="stat">حركات مسجلة <b>${data.total}</b></span>
+    <span class="stat">معروض <b>${data.entries.length}</b></span>
+    <div class="spacer"></div>
+    <input id="au-q" value="${esc(q.q || '')}" placeholder="دور على اسم أو تغيير" style="padding:6px 10px;border:1px solid #D9DCE6;border-radius:6px;min-width:200px">
+    <select id="au-entity" style="padding:6px;border:1px solid #D9DCE6;border-radius:6px">
+      <option value="">كل الأنواع</option>
+      ${data.entities.map((e) => `<option value="${esc(e.key)}" ${q.entity === e.key ? 'selected' : ''}>${esc(e.label)}</option>`).join('')}
+    </select>
+    <select id="au-user" style="padding:6px;border:1px solid #D9DCE6;border-radius:6px">
+      <option value="">كل المستخدمين</option>
+      ${data.users.map((u) => `<option value="${u.id}" ${String(q.user) === String(u.id) ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}
+    </select>
+    <button class="btn ghost" data-act="apply">تصفية</button>
+  </div>
+  <div class="page"><div class="panel"><h3>سجل التعديلات والحذف
+      <span style="margin-inline-start:auto;font-size:11px;color:#6B7280">مقفول — للقراءة بس</span></h3>
+    <div style="padding:10px"><div class="note">${esc(data.note)}</div></div>
+    <div class="grid-hd olist-hd" style="grid-template-columns:130px 130px 1fr 150px 90px"><span>الوقت</span><span>مين</span><span>إيه اللي حصل</span><span>على إيه</span><span></span></div>
+    ${data.entries.length ? data.entries.map((e) => `<div class="olist-row" style="grid-template-columns:130px 130px 1fr 150px 90px" data-audit="${e.id}">
+      <span style="font-size:11.5px;color:#4B5563" class="ltr">${when(e.at)}</span>
+      <span style="font-weight:700">${esc(e.user_name)}</span>
+      <span>${esc(e.action_ar)}${e.changes.length ? ` <span style="color:#6B7280;font-size:11px">· ${e.changes.length} حقل</span>` : ''}
+        ${e.changes.length ? `<div style="font-size:11px;color:#6B7280;margin-top:2px">${e.changes.slice(0, 3).map((c) =>
+          `${esc(c.label || c.col)}: ${esc(c.from == null ? '—' : String(c.from).slice(0, 24))} ← ${esc(c.to == null ? '—' : String(c.to).slice(0, 24))}`).join(' · ')}${e.changes.length > 3 ? ' …' : ''}</div>` : ''}</span>
+      <span style="font-size:11.5px">${esc(e.entity_label || e.entity || '—')}${e.entity_id ? ' #' + esc(e.entity_id) : ''}</span>
+      <button class="btn ghost" data-audit-open="${e.id}" style="padding:3px 8px;font-size:11px">التفاصيل</button></div>`).join('') : '<div class="empty">مفيش حركات بالفلتر ده</div>'}
+  </div></div>`;
+  mountShell(html, '#/audit');
+  const apply = () => screenAudit({ entity: $('#au-entity').value, user: $('#au-user').value, q: $('#au-q').value.trim() });
+  document.querySelector('[data-act="apply"]').onclick = apply;
+  $('#au-q').onkeydown = (e) => { if (e.key === 'Enter') apply(); };
+  document.querySelectorAll('[data-audit-open]').forEach((b) => b.onclick = () => {
+    const e2 = data.entries.find((x) => String(x.id) === b.dataset.auditOpen);
+    if (!e2) return;
+    openModal(`${e2.action_ar} — ${e2.entity_label}${e2.entity_id ? ' #' + e2.entity_id : ''}`,
+      `<div class="kv"><span>الوقت</span><b class="ltr">${when(e2.at)}</b></div>
+       <div class="kv"><span>مين</span><b>${esc(e2.user_name)}</b></div>
+       ${e2.note ? `<div class="note" style="margin:6px 0">${esc(e2.note)}</div>` : ''}
+       ${e2.changes.length ? e2.changes.map((c) => `<div class="kv"><span>${esc(c.label || c.col)}</span><b><span style="color:#B4242B;text-decoration:line-through">${esc(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46">${esc(c.to == null ? '—' : c.to)}</span></b></div>`).join('') : ''}
+       ${(e2.before || []).length ? `<div style="font-weight:800;font-size:12px;margin:10px 0 4px">السجل وقت ${esc(e2.action_ar)}</div>
+         ${e2.before.map((b) => `<div class="kv" style="font-size:11.5px"><span>${esc(b.label || b.col)}</span><b>${esc(b.value == null ? '—' : String(b.value).slice(0, 80))}</b></div>`).join('')}` : ''}
+       ${!e2.changes.length && !(e2.before || []).length && e2.details ? `<div class="kv"><span>التفاصيل</span><b style="font-size:11.5px">${esc(typeof e2.details === 'string' ? e2.details : JSON.stringify(e2.details))}</b></div>` : ''}
+       <div class="note" style="margin-top:10px">السجل ده مقفول — مفيش تعديل ولا مسح.</div>`, 560);
   });
 }
 
@@ -2735,6 +2951,27 @@ function openInvoice(id) {
   window.open(`/api/receipt/${id}.html?width=80`, '_blank', 'width=460,height=760');
 }
 
+// The payments on a bill are records like any other: a wrong amount or method can be
+// corrected, and a payment can be taken off while the shift is still open, which puts the
+// bill back to open so the cashier can collect the rest.
+async function paymentsModal(orderId) {
+  const o = (await api('/orders/' + orderId)).order;
+  const methodAr = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل', points: 'نقاط' };
+  const pays = o.payments || [];
+  const root = openModal('الدفعات — فاتورة #' + (o.number || o.id),
+    `${pays.length ? pays.map((x) => `<div class="kv" data-entity="payment:${x.id}">
+        <span><b>${esc(methodAr[x.method] || x.method)}</b> · ${money(x.amount)}${x.ref ? ' · ' + esc(x.ref) : ''}
+          <span style="color:#6B7280;font-size:11px">${esc(String(x.created_at || '').slice(0, 16))}</span></span>
+        <span style="display:flex;gap:6px"><button class="btn ghost" data-pedit="${x.id}" style="padding:2px 8px;font-size:11px">تعديل</button>
+          <button class="btn ghost" data-pdel="${x.id}" style="padding:2px 8px;font-size:11px;color:#D8232B">شيل</button></span></div>`).join('')
+      : '<div class="empty">مفيش دفعات على الفاتورة دي</div>'}
+     <div class="kv" style="background:#F4F5F8"><span><b>المدفوع</b></span><b>${money(o.paid)}</b></div>
+     <div class="kv"><span><b>الإجمالي</b></span><b>${money(o.total)}</b></div>
+     <div class="note" style="margin-top:8px">شيل الدفعة بيحصل بس والوردية مفتوحة، والفاتورة بترجع مفتوحة لو المدفوع قل عن الإجمالي.</div>`, 620);
+  root.querySelectorAll('[data-pedit]').forEach((b) => b.onclick = () => entityEdit('payment', Number(b.dataset.pedit)));
+  root.querySelectorAll('[data-pdel]').forEach((b) => b.onclick = () => entityDelete('payment', Number(b.dataset.pdel)));
+}
+
 async function screenInvoices(params) {
   const p = params || S.invQuery || {};
   const qs = new URLSearchParams();
@@ -2825,6 +3062,7 @@ async function go(hash) {
     if (hash.startsWith('#/reservations')) return await screenReservations();
     if (hash.startsWith('#/delivery')) return await screenDelivery();
     if (hash.startsWith('#/roles')) return await screenRoles();
+    if (hash.startsWith('#/audit')) return await screenAudit();
     if (hash.startsWith('#/settings')) return await screenSettings();
     return await screenHome();
   } catch (e) {

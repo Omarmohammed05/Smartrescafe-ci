@@ -47,6 +47,12 @@ function migrate(db) {
       if (!perms.includes('stock')) db.prepare('UPDATE roles SET perms=? WHERE id=?').run(JSON.stringify([...perms, 'stock']), k.id);
     }
   } catch { /* roles table not there yet on a brand new file */ }
+  // full-edit pass: the records that are archived instead of erased need a flag to sit behind
+  if (!cols('areas').includes('active')) db.exec('ALTER TABLE areas ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!cols('customers').includes('active')) db.exec('ALTER TABLE customers ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!cols('suppliers').includes('active')) db.exec('ALTER TABLE suppliers ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!cols('expenses').includes('active')) db.exec('ALTER TABLE expenses ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
+  if (!cols('purchases').includes('active')) db.exec('ALTER TABLE purchases ADD COLUMN active INTEGER NOT NULL DEFAULT 1');
   // the payments check has to grow to accept a loyalty-points line, so rebuild the table
   const paySql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").get();
   if (paySql && !paySql.sql.includes("'points'")) {

@@ -11,6 +11,8 @@ const receipt = require('../core/receipt');
 const receiptDesign = require('../core/receipt-design');
 const lan = require('../core/lan');
 const printService = require('../core/print/service');
+const { recalc } = require('../core/orders');
+const entities = require('../core/entities');
 
 const VERSION = require('../../package.json').version;
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -35,6 +37,9 @@ function permFor(method, p) {
   if (p.startsWith('/api/receipt-design')) return 'settings';
   if (p.startsWith('/api/devices')) return 'settings';
   if (p.startsWith('/api/lan')) return 'settings';
+  // the edit dialog asks for the whole registry and then checks each record's own permission
+  if (p.startsWith('/api/entities')) return null;
+  if (p.startsWith('/api/audit')) return 'settings';
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -47,6 +52,57 @@ function permFor(method, p) {
   if (/\/void$/.test(p)) return 'void';
   if (p.startsWith('/api/order-items') && write) return 'void';
   return null;
+}
+
+
+// The audit screen reads in Arabic: every row says who, when, on what, and which fields
+// moved from which value to which.
+const ACTION_AR = {
+  login: 'دخول', login_failed: 'محاولة دخول فاشلة', logout: 'خروج',
+  order_pay: 'دفع', order_void: 'إلغاء طلب', order_item_void: 'إلغاء سطر', order_open: 'فتح طلب',
+  order_update: 'تعديل طلب', order_print: 'طباعة', print: 'طباعة', print_test: 'طباعة تجربة',
+  license_activated: 'تفعيل ترخيص', settings_update: 'تعديل إعدادات', backup: 'نسخة احتياطية',
+  device_update: 'تعديل جهاز', device_revoke: 'خروج جهاز', receipt_design: 'تعديل تصميم الفاتورة',
+  reservation_status: 'تغيير حالة حجز', customer_move: 'حركة عميل', stock_move: 'حركة مخزون',
+  items_import: 'استيراد أصناف', user_role: 'تغيير دور موظف',
+};
+function actionAr(action) {
+  if (ACTION_AR[action]) return ACTION_AR[action];
+  if (/_create$/.test(action)) return 'إضافة';
+  if (/_update$/.test(action)) return 'تعديل';
+  if (/_archive$/.test(action)) return 'أرشفة';
+  if (/_delete$/.test(action)) return 'حذف';
+  return action;
+}
+function auditRow(a, entityName) {
+  let details = null;
+  try { details = a.details ? JSON.parse(a.details) : null; } catch { details = a.details; }
+  const changes = details && details.changes ? details.changes : null;
+  const spec = entities.ENTITIES[entityName];
+  const COMMON = { id: 'المعرّف', created_at: 'تاريخ الإنشاء', updated_at: 'آخر تعديل', active: 'ظاهر', user_id: 'المستخدم', at: 'الوقت' };
+  const labelOf = (k) => {
+    const f = spec && spec.fields.find((x) => x.col === k);
+    return (f && f.label) || COMMON[k] || k;
+  };
+  const fields = changes ? Object.keys(changes).map((k) => ({ col: k, label: labelOf(k), from: changes[k].from, to: changes[k].to })) : [];
+  const label = (entities.ENTITIES[entityName] || {}).label || entityName || '';
+  // an archive or a delete keeps the record as it was: show that as readable rows, not JSON
+  let beforeRows = [];
+  let note = '';
+  if (details && typeof details === 'object' && details.before) {
+    let snap = details.before;
+    if (typeof snap === 'string') { try { snap = JSON.parse(snap); } catch { snap = null; } }
+    if (snap && typeof snap === 'object') {
+      beforeRows = Object.keys(snap).slice(0, 40).map((k) => ({ col: k, label: labelOf(k), value: snap[k] }));
+    }
+    note = details.note || '';
+  }
+  return {
+    id: a.id, at: a.at, user_id: a.user_id, user_name: a.user_name || 'النظام',
+    action: a.action, action_ar: actionAr(a.action),
+    entity: a.entity, entity_label: label, entity_id: a.entity_id,
+    changes: fields, before: beforeRows, note, details: changes ? null : details,
+  };
 }
 
 function json(res, code, body) {
@@ -78,22 +134,6 @@ function serveStatic(req, res, urlPath) {
     res.writeHead(200, { 'content-type': MIME[path.extname(file)] || 'application/octet-stream' });
     res.end(buf);
   });
-}
-
-function recalc(db, orderId) {
-  const o = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
-  const items = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void'").all(orderId);
-  const subtotal = r2(items.reduce((s, i) => s + Number(i.line_total || 0), 0));
-  const discount = r2(o.discount_pct ? subtotal * o.discount_pct / 100 : o.discount);
-  const base = Math.max(0, r2(subtotal - discount));
-  // service is charged on a sit-down order; takeaway, pickup and delivery pay for their own extras
-  const serviceRate = o.type === 'dine_in' ? (o.service_rate || 0) : 0;
-  const service_total = r2(base * serviceRate / 100);
-  const tax_total = r2((base + service_total) * (o.tax_rate || 0) / 100);
-  const total = r2(base + service_total + tax_total + Number(o.delivery_fee || 0));
-  db.prepare('UPDATE orders SET subtotal=?, discount=?, service_total=?, tax_total=?, total=? WHERE id=?')
-    .run(subtotal, discount, service_total, tax_total, total, orderId);
-  return db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
 }
 
 function orderFull(db, orderId) {
@@ -366,6 +406,73 @@ function createServer(opts = {}) {
       const need = permFor(req.method, p);
       if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
 
+
+      // ---------------------------------------------------------------- every record: edit, delete, audit
+      // One dialog for the whole app. The registry names the fields a record has and what
+      // deleting it means, so nothing has to be re-implemented per screen, and every change
+      // lands in the audit log with who did it, when, and what the value was before.
+      if (p === '/api/entities' && req.method === 'GET') {
+        return json(res, 200, { entities: entities.KEYS.map((k) => entities.publicSpec(k, db)).filter((s2) => can(perms, s2.perm)) });
+      }
+      const entMatch = p.match(/^\/api\/entities\/([a-z_]+)(?:\/(\d+))?$/);
+      if (entMatch) {
+        const name = entMatch[1];
+        const id = entMatch[2] ? Number(entMatch[2]) : null;
+        try {
+          const sp = entities.spec(name);
+          if (!can(perms, sp.perm)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[sp.perm] || sp.perm}` });
+          if (req.method === 'GET') {
+            const spec2 = entities.publicSpec(name, db);
+            if (id == null) return json(res, 200, { entity: spec2, rows: entities.list(db, name) });
+            const row = entities.rowOf(db, name, id);
+            if (!row) return json(res, 404, { error: 'السجل مش موجود' });
+            const history = db.prepare(`SELECT a.*, u.name user_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id
+              WHERE a.entity=? AND a.entity_id=? ORDER BY a.id DESC LIMIT 60`).all(name, String(id));
+            return json(res, 200, { entity: spec2, row, history: history.map((a) => auditRow(a, name)) });
+          }
+          if (req.method === 'POST') {
+            if (name === 'settings') return json(res, 400, { error: 'بيانات المحل بتتعدل مش بتتضاف' });
+            const b = await readBody(req);
+            const r = entities.create(db, name, b, user.id);
+            return json(res, 200, r);
+          }
+          if (req.method === 'PATCH') {
+            const b = await readBody(req);
+            if (name === 'settings') return json(res, 200, entities.updateSettings(db, b, user.id));
+            if (id == null) return json(res, 400, { error: 'حدد السجل' });
+            return json(res, 200, entities.diffUpdate(db, name, id, b, user.id));
+          }
+          if (req.method === 'DELETE') {
+            if (id == null) return json(res, 400, { error: 'حدد السجل' });
+            return json(res, 200, entities.remove(db, name, id, user.id));
+          }
+        } catch (e) {
+          return json(res, e.status || 400, { error: e.message });
+        }
+      }
+      if (p === '/api/audit' && req.method === 'GET') {
+        const q = url.searchParams;
+        const where = []; const args = [];
+        if (q.get('entity')) { where.push('a.entity=?'); args.push(q.get('entity')); }
+        if (q.get('entity_id')) { where.push('a.entity_id=?'); args.push(String(q.get('entity_id'))); }
+        if (q.get('user')) { where.push('a.user_id=?'); args.push(Number(q.get('user'))); }
+        if (q.get('from')) { where.push('a.at >= ?'); args.push(q.get('from')); }
+        if (q.get('to')) { where.push('a.at <= ?'); args.push(q.get('to')); }
+        const text = (q.get('q') || '').trim();
+        if (text) { where.push('(a.action LIKE ? OR a.details LIKE ? OR u.name LIKE ?)'); args.push('%' + text + '%', '%' + text + '%', '%' + text + '%'); }
+        const limit = Math.min(500, Math.max(1, Number(q.get('limit') || 200)));
+        const rows = db.prepare(`SELECT a.*, u.name user_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id
+          ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY a.id DESC LIMIT ${limit}`).all(...args);
+        return json(res, 200, {
+          entries: rows.map((a) => auditRow(a, a.entity)),
+          total: db.prepare('SELECT COUNT(*) c FROM audit_log').get().c,
+          users: db.prepare('SELECT id,name FROM users ORDER BY name').all(),
+          entities: entities.KEYS.map((k) => ({ key: k, label: entities.ENTITIES[k].label })),
+          read_only: true,
+          note: 'السجل ده بيتكتب لوحده مع كل تعديل أو حذف، ومحدش يقدر يعدل فيه أو يمسح منه — قاعدة البيانات نفسها بترفض.',
+        });
+      }
+
       // ---- devices and the shop network
       let dm;
       if (p === '/api/devices' && req.method === 'GET') {
@@ -439,6 +546,8 @@ function createServer(opts = {}) {
           printers,
           branch: db.prepare('SELECT * FROM branches WHERE id=?').get(user.branch_id) || db.prepare('SELECT * FROM branches LIMIT 1').get(),
           shift: db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id) || null,
+          shifts: db.prepare(`SELECT s.*, u.name user_name FROM shifts s LEFT JOIN users u ON u.id=s.user_id
+            ORDER BY s.id DESC LIMIT 10`).all(),
         });
       }
 
@@ -828,7 +937,14 @@ function createServer(opts = {}) {
       }
       if (p === '/api/settings' && req.method === 'PATCH') {
         const b = await readBody(req);
-        for (const [k, v] of Object.entries(b)) setSetting(db, k, v);
+        const changes = {};
+        for (const [k, v] of Object.entries(b)) {
+          const before = getSetting(db, k, null);
+          if (JSON.stringify(before) !== JSON.stringify(v)) {
+            changes[k] = { from: entities.logValue(before), to: entities.logValue(v) };
+          }
+          setSetting(db, k, v);
+        }
         // the device's role is stored twice on purpose: the setting says how this copy is
         // configured, the devices row says how the shop sees it. Keep them in step here so
         // the screen can never show «رئيسي» in one place and «فرعي» in another.
@@ -839,7 +955,7 @@ function createServer(opts = {}) {
             db.prepare('UPDATE devices SET kind=?, active=1 WHERE id=?').run(b.device_role, me.id);
           }
         }
-        audit(db, user.id, 'settings_update', 'settings', null, Object.keys(b));
+        audit(db, user.id, 'settings_update', 'settings', null, { changes });
         return json(res, 200, { ok: true });
       }
 
@@ -1031,9 +1147,13 @@ function createServer(opts = {}) {
       // ---------------------------------------------------------------- customers + staff
       if (p === '/api/customers' && req.method === 'GET') {
         const q = url.searchParams.get('q');
+        const all = url.searchParams.get('all') === '1';
+        // an archived customer keeps its invoices and its statement, so it stays readable
+        // but out of the way unless the screen asks for it
+        const live = all ? '1=1' : 'active=1';
         const rows = q
-          ? db.prepare('SELECT * FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY id DESC LIMIT 200').all('%' + q + '%', '%' + q + '%')
-          : db.prepare('SELECT * FROM customers ORDER BY id DESC LIMIT 200').all();
+          ? db.prepare(`SELECT * FROM customers WHERE ${live} AND (name LIKE ? OR phone LIKE ?) ORDER BY id DESC LIMIT 200`).all('%' + q + '%', '%' + q + '%')
+          : db.prepare(`SELECT * FROM customers WHERE ${live} ORDER BY id DESC LIMIT 200`).all();
         const stat = db.prepare("SELECT COUNT(*) orders, MAX(closed_at) last_visit, COALESCE(SUM(total),0) spent FROM orders WHERE customer_id=? AND status='paid'");
         return json(res, 200, { customers: rows.map((c) => ({ ...c, ...stat.get(c.id) })) });
       }

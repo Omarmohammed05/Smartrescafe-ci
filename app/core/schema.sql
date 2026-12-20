@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS areas (
-  id INTEGER PRIMARY KEY, branch_id INTEGER, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0);
+  id INTEGER PRIMARY KEY, branch_id INTEGER, name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS tables (
   id INTEGER PRIMARY KEY, branch_id INTEGER, area_id INTEGER, name TEXT NOT NULL,
@@ -51,6 +52,7 @@ CREATE TABLE IF NOT EXISTS modifiers (
 CREATE TABLE IF NOT EXISTS customers (
   id INTEGER PRIMARY KEY, name TEXT, phone TEXT UNIQUE, address TEXT,
   balance REAL NOT NULL DEFAULT 0, points INTEGER NOT NULL DEFAULT 0, notes TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')));
 
 CREATE TABLE IF NOT EXISTS shifts (
@@ -106,11 +108,13 @@ CREATE TABLE IF NOT EXISTS stock_moves (
   kind TEXT NOT NULL, ref TEXT, user_id INTEGER, at TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS suppliers (
-  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, notes TEXT);
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT, notes TEXT,
+  active INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS purchases (
   id INTEGER PRIMARY KEY, supplier_id INTEGER, at TEXT NOT NULL, total REAL NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'received', notes TEXT, user_id INTEGER);
+  status TEXT NOT NULL DEFAULT 'received', notes TEXT, user_id INTEGER,
+  active INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS purchase_items (
   id INTEGER PRIMARY KEY, purchase_id INTEGER NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
@@ -144,7 +148,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 
 CREATE TABLE IF NOT EXISTS expenses (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, category TEXT, amount REAL NOT NULL,
-  note TEXT, user_id INTEGER, shift_id INTEGER);
+  note TEXT, user_id INTEGER, shift_id INTEGER, active INTEGER NOT NULL DEFAULT 1);
 
 CREATE TABLE IF NOT EXISTS closings (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, shift_id INTEGER, data TEXT);
@@ -199,3 +203,13 @@ CREATE TABLE IF NOT EXISTS devices (
   fingerprint TEXT UNIQUE, ip TEXT, last_seen TEXT, created_at TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS devices_seen ON devices(last_seen);
+
+-- ---- the audit log is append-only, enforced by the database itself ---------------
+-- Nothing in the app updates or deletes an audit row, and these two triggers make sure
+-- nothing else can either: an edit or a delete on the log aborts.
+CREATE INDEX IF NOT EXISTS audit_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS audit_entity ON audit_log(entity, entity_id);
+CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;

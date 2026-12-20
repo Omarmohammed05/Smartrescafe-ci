@@ -15,6 +15,7 @@ const { EscPos, encodeCp1256 } = require('../app/core/print/escpos.js');
 const { pngToRaster } = require('../app/core/print/png-raster.js');
 const { buildRasterBytes, buildCodepageBytes } = require('../app/core/print/service.js');
 const { PNG } = require('pngjs');
+import { fullEditSuite } from './full-edit.mjs';
 
 let pass = 0, fail = 0; const failures = [];
 function check(name, cond, detail) {
@@ -1078,6 +1079,9 @@ let rasterHtml = '';
 await printSvc.buildRasterBytes(receipt.buildReceiptModel(db, oid), { width_mm: 80 }, async (html) => { rasterHtml = html; return Buffer.from([0]); }, designNoPhone).catch(() => null);
 check('designer: the raster path renders the design', rasterHtml.includes('<!doctype html>') && !rasterHtml.includes('0100 555 7788'), 'raster html ignored the design');
 
+
+// ------------------------------------------------------------------ full edit pass
+await fullEditSuite({ call, db, tok, check, eq });
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
