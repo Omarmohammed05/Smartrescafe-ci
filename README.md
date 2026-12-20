@@ -7,3 +7,7 @@ checked out with a token stored here as the secret `SMARTRESCAFE_TOKEN`
 
 Run it from Actions -> release -> Run workflow, or dispatch `branch-build` with a
 `ref` in the payload. A push to this repository's main also builds and publishes.
+
+## Builds
+
+- 2026-12-20: rebuild after the source moved to 0.1.1 (licence relay client, vendor key for the deployed relay).
