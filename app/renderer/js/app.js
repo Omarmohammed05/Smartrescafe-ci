@@ -85,6 +85,12 @@ function iso(v) {
   const t = v == null ? '' : String(v);
   return t ? LRI + t + PDI : '';
 }
+// A stored value shown as text in the audit log or the edit history: escape it, then
+// isolate every digit run so a phone, a date or an invoice number reads in typed order
+// and the Arabic around it stays as it was.
+function bidi(v) {
+  return Bidi.isolate(esc(String(v == null ? '' : v)));
+}
 
 function formModal({ title, fields, values = {}, submitLabel = 'حفظ', onSubmit }) {
   const root = $('#modal-root');
@@ -698,7 +704,7 @@ async function entityHistory(kind, id) {
       <div style="display:flex;gap:8px;align-items:baseline"><b style="font-size:12px">${esc(h.action_ar)}</b>
         <span style="color:#6B7280;font-size:11px">${esc(String(h.at).replace('T', ' ').slice(0, 16))} · ${esc(h.user_name)}</span></div>
       ${h.changes && h.changes.length ? `<div style="margin-top:4px;font-size:11.5px;color:#3A4051">${h.changes.map((c) =>
-        `<div>${esc(c.label || c.col)}: <span style="color:#B4242B;text-decoration:line-through">${esc(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46;font-weight:700">${esc(c.to == null ? '—' : c.to)}</span></div>`).join('')}</div>` : ''}
+        `<div>${esc(c.label || c.col)}: <span style="color:#B4242B;text-decoration:line-through">${bidi(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46;font-weight:700">${bidi(c.to == null ? '—' : c.to)}</span></div>`).join('')}</div>` : ''}
     </div>`).join('');
   openModal('سجل تعديلات ' + (spec ? spec.label : name) + ' #' + id,
     `<div class="note">السجل ده بيتكتب لوحده ومحدش يقدر يعدل فيه.</div>
@@ -2548,7 +2554,7 @@ async function screenAudit(params) {
       <span style="font-weight:700">${esc(e.user_name)}</span>
       <span>${esc(e.action_ar)}${e.changes.length ? ` <span style="color:#6B7280;font-size:11px">· ${e.changes.length} حقل</span>` : ''}
         ${e.changes.length ? `<div style="font-size:11px;color:#6B7280;margin-top:2px">${e.changes.slice(0, 3).map((c) =>
-          `${esc(c.label || c.col)}: ${esc(c.from == null ? '—' : String(c.from).slice(0, 24))} ← ${esc(c.to == null ? '—' : String(c.to).slice(0, 24))}`).join(' · ')}${e.changes.length > 3 ? ' …' : ''}</div>` : ''}</span>
+          `${esc(c.label || c.col)}: ${bidi(c.from == null ? '—' : String(c.from).slice(0, 24))} ← ${bidi(c.to == null ? '—' : String(c.to).slice(0, 24))}`).join(' · ')}${e.changes.length > 3 ? ' …' : ''}</div>` : ''}</span>
       <span style="font-size:11.5px">${esc(e.entity_label || e.entity || '—')}${e.entity_id ? ' #' + esc(e.entity_id) : ''}</span>
       <button class="btn ghost" data-audit-open="${e.id}" style="padding:3px 8px;font-size:11px">التفاصيل</button></div>`).join('') : '<div class="empty">مفيش حركات بالفلتر ده</div>'}
   </div></div>`;
@@ -2563,9 +2569,9 @@ async function screenAudit(params) {
       `<div class="kv"><span>الوقت</span><b class="ltr">${when(e2.at)}</b></div>
        <div class="kv"><span>مين</span><b>${esc(e2.user_name)}</b></div>
        ${e2.note ? `<div class="note" style="margin:6px 0">${esc(e2.note)}</div>` : ''}
-       ${e2.changes.length ? e2.changes.map((c) => `<div class="kv"><span>${esc(c.label || c.col)}</span><b><span style="color:#B4242B;text-decoration:line-through">${esc(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46">${esc(c.to == null ? '—' : c.to)}</span></b></div>`).join('') : ''}
+       ${e2.changes.length ? e2.changes.map((c) => `<div class="kv"><span>${esc(c.label || c.col)}</span><b><span style="color:#B4242B;text-decoration:line-through">${bidi(c.from == null ? '—' : c.from)}</span> ← <span style="color:#2E7D46">${bidi(c.to == null ? '—' : c.to)}</span></b></div>`).join('') : ''}
        ${(e2.before || []).length ? `<div style="font-weight:800;font-size:12px;margin:10px 0 4px">السجل وقت ${esc(e2.action_ar)}</div>
-         ${e2.before.map((b) => `<div class="kv" style="font-size:11.5px"><span>${esc(b.label || b.col)}</span><b>${esc(b.value == null ? '—' : String(b.value).slice(0, 80))}</b></div>`).join('')}` : ''}
+         ${e2.before.map((b) => `<div class="kv" style="font-size:11.5px"><span>${esc(b.label || b.col)}</span><b>${bidi(b.value == null ? '—' : String(b.value).slice(0, 80))}</b></div>`).join('')}` : ''}
        ${!e2.changes.length && !(e2.before || []).length && e2.details ? `<div class="kv"><span>التفاصيل</span><b style="font-size:11.5px">${esc(typeof e2.details === 'string' ? e2.details : JSON.stringify(e2.details))}</b></div>` : ''}
        <div class="note" style="margin-top:10px">السجل ده مقفول — مفيش تعديل ولا مسح.</div>`, 560);
   });

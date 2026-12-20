@@ -160,6 +160,14 @@ await evaluate(`(() => { const s = document.querySelector('#au-entity'); if (!s)
 await sleep(1400);
 await shot('53c-audit-filter'); made.push('53c-audit-filter');
 
+// one opened audit row whose change line carries a phone number
+await evaluate(`(() => { const s = document.querySelector('#au-entity'); if (!s) return false; s.value = 'settings'; document.querySelector('[data-act="apply"]').click(); return true; })()`);
+await sleep(1400);
+await evaluate(`(() => { const b = document.querySelector('[data-audit-open]'); if (b) b.click(); return true; })()`);
+await sleep(900);
+await shot('53d-audit-detail-phone'); made.push('53d-audit-detail-phone');
+await evaluate(`document.querySelector('#modal-root').innerHTML=''; 1`);
+
 // 7. an archived material stays out of the way but readable, and the stock screen says so
 await goto('#/buy', 1800);
 await shot('52h-stock-screen'); made.push('52h-stock-screen');

@@ -260,6 +260,30 @@ export async function fullEditSuite({ call, db, tok, check, eq }) {
     eq('kitchen: editing stock it does own is allowed', r.status, 200);
   }
 
+  // ---- digit runs in the log read in the order they were typed --------------------
+  // Arabic lays a line out right-to-left, so a run like "0100 555 7788" would come out as
+  // "7788 555 0100" unless each run is isolated. The renderer does that with Bidi.isolate;
+  // these are the cases the log and the history actually show.
+  const { isolate } = require('../app/renderer/js/bidi.js');
+  const L = '\u2066'; const P = '\u2069';
+  eq('bidi: a phone number is isolated as one run', isolate('0100 555 7788'), L + '0100 555 7788' + P);
+  eq('bidi: the Arabic around a phone is untouched', isolate('التليفون: 0100 555 7788'), 'التليفون: ' + L + '0100 555 7788' + P);
+  eq('bidi: a date and time stay one run', isolate('2026-12-20 15:02'), L + '2026-12-20 15:02' + P);
+  eq('bidi: two numbers in a change line are isolated separately', isolate('25 ← 27.5'), L + '25' + P + ' ← ' + L + '27.5' + P);
+  eq('bidi: an invoice number and an amount both survive', isolate('فاتورة 1042 بمبلغ 68.40'), 'فاتورة ' + L + '1042' + P + ' بمبلغ ' + L + '68.40' + P);
+  eq('bidi: text with no digits is left exactly as it is', isolate('شاي باللبن'), 'شاي باللبن');
+  eq('bidi: an empty value stays empty', isolate(''), '');
+
+  // and the log keeps the value exactly as it was typed, spaces included, so the screen
+  // has the true string to isolate rather than a pre-reversed one
+  const phoneOld = (await call('GET', '/api/settings', null, tok)).body.settings.restaurant_phone;
+  await call('PATCH', '/api/settings', { restaurant_phone: '0100 555 7788' }, tok);
+  const phoneLog = auditFor('settings', null);
+  const phoneDetails = JSON.parse(phoneLog.details);
+  eq('bidi: the log stores the phone in typed order', phoneDetails.changes.restaurant_phone.to, '0100 555 7788');
+  check('bidi: the log keeps the previous phone too', String(phoneDetails.changes.restaurant_phone.from || '').length > 0, JSON.stringify(phoneDetails.changes.restaurant_phone));
+  await call('PATCH', '/api/settings', { restaurant_phone: phoneOld || '0100 555 7788' }, tok);
+
   // every entity the registry offers has an Arabic label and a delete note where it matters
   for (const spec of list) {
     check(`screen: ${spec.key} has a label`, !!spec.label, 'no label');
