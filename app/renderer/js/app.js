@@ -2232,10 +2232,34 @@ async function screenSettings(tab) {
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
-  const tabs = [['profile', 'بيانات المحل'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
   let body = '';
+  if (tab === 'online') {
+    const on = (k) => (s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true');
+    const sw = (k, title, note) => `<div class="form-row" style="display:flex;align-items:center;gap:10px">
+        <label style="flex:1">${title}<br><small style="color:var(--muted)">${note}</small></label>
+        <button class="btn ${on(k) ? 'green' : 'ghost'}" data-switch="${k}">${on(k) ? 'مفتوح' : 'مقفول'}</button>
+      </div>`;
+    const link = s.online_public_url || (s.online_token ? ('/m/' + s.online_token) : '');
+    body = `<div class="grid2">
+      <div class="panel"><h3>مفتاح كل خدمة</h3><div style="padding:12px">
+        ${sw('online_ordering', 'الطلب الأونلاين', 'المنيو بكود QR والأوردرات من موبايل العميل')}
+        ${sw('remote_access', 'الوصول من برّه', 'فتح البرنامج والمتابعة من خارج شبكة المحل')}
+        ${sw('notifications', 'التنبيهات', 'تنبيه داخل البرنامج لما ييجي طلب أونلاين')}
+      </div></div>
+      <div class="panel"><h3>لينك المنيو</h3><div style="padding:12px">
+        <p style="color:var(--muted);font-size:14px">العميل يفتح اللينك ده على موبايله، أو تمسحه من كود QR على الطاولة.</p>
+        <div class="form-row"><label>اللينك</label><input dir="ltr" readonly value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
+          <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
+        </div>
+        <p style="color:var(--muted);font-size:13px;margin-top:10px">كود الـ QR نفسه هيتطبع على بطاقة الطاولة والفاتورة في المرحلة اللي بعدها.</p>
+      </div></div>
+    </div>`;
+  }
   if (tab === 'profile') {
     body = `<div class="grid2">
       <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:12px">${profileFields(s)}</div></div>
@@ -2354,6 +2378,25 @@ async function screenSettings(tab) {
   <div class="page">${bar}${body}</div>`;
   mountShell(html, '#/settings');
   document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => screenSettings(b.dataset.tab));
+  document.querySelectorAll('[data-switch]').forEach((b) => b.onclick = async () => {
+    const k = b.dataset.switch;
+    const cur = s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true';
+    try {
+      await api('/settings', { method: 'PATCH', body: { [k]: !cur } });
+      toast(!cur ? 'اتفتح' : 'اتقفل');
+      screenSettings('online');
+    } catch (e) { toast(e.message, true); }
+  });
+  const copyBtn = document.querySelector('[data-act="copy-menu"]');
+  if (copyBtn) copyBtn.onclick = async () => {
+    try { const r = await api('/online/link'); if (navigator.clipboard) await navigator.clipboard.writeText(r.url); toast('اتنسخ: ' + r.url); }
+    catch (e) { toast(e.message, true); }
+  };
+  const newBtn = document.querySelector('[data-act="refresh-menu"]');
+  if (newBtn) newBtn.onclick = async () => {
+    try { const r = await api('/online/link/new', { method: 'POST' }); toast('لينك جديد: ' + r.url); screenSettings('online'); }
+    catch (e) { toast(e.message, true); }
+  };
   const save = document.querySelector('[data-act="save"]');
   if (save) save.onclick = async () => {
     const b2 = readProfileForm();

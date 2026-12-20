@@ -1079,6 +1079,25 @@ function createServer(opts = {}) {
         return json(res, 200, { shift: db.prepare('SELECT * FROM shifts WHERE id=?').get(shift.id), expected });
       }
 
+      // ---- the online ordering link the QR carries, and a fresh one on request
+      if (p === '/api/online/link' && req.method === 'GET') {
+        const tok = online.token(db);
+        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+        return json(res, 200, {
+          token: tok, url: base ? base + '/m/' + tok : '/m/' + tok,
+          on: online.featureOn(db, 'online_ordering'),
+          registered_at: getSetting(db, 'online_registered_at', null),
+        });
+      }
+      if (p === '/api/online/link/new' && req.method === 'POST') {
+        setSetting(db, 'online_token', crypto.randomBytes(12).toString('hex'));
+        const tok = online.token(db);
+        let registered = null;
+        try { registered = await online.registerBranch(db); } catch (e) { registered = { error: e.message }; }
+        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+        return json(res, 200, { token: tok, url: base ? base + '/m/' + tok : '/m/' + tok, registered });
+      }
+
       // ---- what the shop is told about while it works
       if (p === '/api/notify' && req.method === 'GET') {
         return json(res, 200, online.listNotifications(db, url.searchParams.get('since')));
