@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { createRequire } from 'node:module';
 import WebSocket from 'ws';
 const require = createRequire(import.meta.url);
@@ -16,7 +17,9 @@ const dbFile = path.join(ROOT, 'data', 'demo2.db');
 for (const f of [dbFile, dbFile + '-wal', dbFile + '-shm']) fs.rmSync(f, { force: true });
 const r = demoData(dbFile);
 const server = createServer({ db: r.db, outDir: path.join(ROOT, 'data', 'print-outs') });
-await new Promise((res) => server.listen(PORT, '127.0.0.1', res));
+await new Promise((res) => server.listen(PORT, '0.0.0.0', res));
+// the screenshot server announces itself on the shop network like the real app does
+require('../app/core/lan.js').startBeacon({ fingerprint: 'shot-main-device', name: 'الجهاز الرئيسي', port: PORT, branch: 'الفرع الرئيسي' });
 const login = await fetch(`http://127.0.0.1:${PORT}/api/login`, {
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ userId: 1, pin: '1234' }),
 }).then((x) => x.json());
@@ -95,6 +98,16 @@ async function shot(name) {
 await connect();
 await send('Page.enable');
 await send('Runtime.enable');
+// a second real copy of the app on the same machine and network, so the discovery panel
+// has something true to show by the time the devices screen is photographed
+let second = null;
+try {
+  second = spawn(process.execPath, [path.join(ROOT, 'app', 'server', 'standalone.js')], {
+    env: { ...process.env, PORT: '4180', SRCF_DB: path.join(os.tmpdir(), 'srcf-second-device.sqlite') },
+    stdio: 'ignore',
+  });
+} catch { /* the screenshot still works without it */ }
+
 await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 768, deviceScaleFactor: 2, mobile: false });
 await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}#/tables` });
 await sleep(2600);
@@ -247,6 +260,21 @@ await evaluate(`(() => { const b = [...document.querySelectorAll('[data-log]')].
 await sleep(1700);
 await shot('48-callcenter'); made.push('48-callcenter');
 
+// a second device signs in on the same branch, so the registry shows a real pair
+await fetch(`http://127.0.0.1:${PORT}/api/login`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json', 'x-device-id': 'device-waiter-shop', 'x-device-name': encodeURIComponent('جهاز الويتر') },
+  body: JSON.stringify({ userId: 4, pin: '4444' }),
+});
+await goto('#/devices', 2200);
+await shot('50-devices'); made.push('50-devices');
+
+// the second copy started at the top of this run is on the shop network by now
+await evaluate(`(() => { const b = document.querySelector('[data-act="refresh"]'); if (b) b.click(); return true; })()`);
+await sleep(1800);
+await shot('50c-devices-network'); made.push('50c-devices-network');
+if (second) second.kill('SIGKILL');
+
 // invoice search: the whole list, then narrowed to one item name
 await goto('#/invoices', 1900);
 await shot('46-invoices'); made.push('46-invoices');
@@ -335,6 +363,22 @@ const paidId = await fetch(`http://127.0.0.1:${PORT}/api/invoices?limit=1`, { he
 await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/api/receipt/${paidId}.html?width=80&t=${token}` });
 await sleep(2400);
 await shot('47-receipt'); made.push('47-receipt');
+
+// the second-device screen when the main device is off: point this copy at a dead address
+await fetch(`http://127.0.0.1:${PORT}/api/settings`, {
+  method: 'PATCH',
+  headers: { 'content-type': 'application/json', 'x-token': token, 'x-device-id': 'device-shot', 'x-device-name': 'shot' },
+  body: JSON.stringify({ device_role: 'client', main_server_url: 'http://127.0.0.1:59999' }),
+});
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${token}` });
+await sleep(4000);
+await shot('50b-main-off'); made.push('50b-main-off');
+// put this copy back to main so the next run starts clean
+await fetch(`http://127.0.0.1:${PORT}/api/settings`, {
+  method: 'PATCH',
+  headers: { 'content-type': 'application/json', 'x-token': token, 'x-device-id': 'device-shot', 'x-device-name': 'shot' },
+  body: JSON.stringify({ device_role: 'main', main_server_url: '' }),
+});
 
 console.log(made.join('\n'));
 ws.close();

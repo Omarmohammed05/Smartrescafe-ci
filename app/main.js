@@ -5,10 +5,11 @@ const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
-const { openDb } = require('./core/db');
+const { openDb, getSetting, setSetting } = require('./core/db');
 const { seed } = require('./core/seed');
 const { createServer } = require('./server/api');
 const relay = require('./core/relay');
+const lan = require('./core/lan');
 
 app.disableHardwareAcceleration();
 const ICON = path.join(__dirname, 'renderer', 'img', 'icon.png');
@@ -38,9 +39,23 @@ async function start() {
   const dbFile = path.join(dataDir(), 'smartrescafe.db');
   const db = openDb(dbFile);
   seed(db);
-  server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs') });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  baseUrl = `http://127.0.0.1:${server.address().port}`;
+  server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs'), deviceName: getSetting(db, 'device_name', 'الجهاز الرئيسي') });
+  // listen on the shop network, not just this machine, so a second device can open this one;
+  // the window itself still talks to 127.0.0.1
+  const wantedPort = Number(getSetting(db, 'lan_port', 4173)) || 4173;
+  await new Promise((resolve) => {
+    server.once('error', () => server.listen(0, '0.0.0.0', resolve));
+    server.listen(wantedPort, '0.0.0.0', resolve);
+  });
+  const lanPort = server.address().port;
+  baseUrl = `http://127.0.0.1:${lanPort}`;
+  if (!getSetting(db, 'device_fingerprint', '')) {
+    setSetting(db, 'device_fingerprint', 'dev-' + require('node:crypto').randomBytes(6).toString('hex'));
+  }
+  lan.startBeacon({
+    fingerprint: getSetting(db, 'device_fingerprint', ''), name: getSetting(db, 'device_name', 'الجهاز الرئيسي'),
+    port: lanPort, branch: (db.prepare('SELECT name FROM branches LIMIT 1').get() || {}).name || '',
+  });
 
   // Ask the licence relay in the background. A shop with no internet, a pending approval or
   // a dead relay all just leave the device on what it already has.

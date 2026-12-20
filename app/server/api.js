@@ -9,6 +9,7 @@ const relay = require('../core/relay');
 const itemImport = require('../core/import');
 const receipt = require('../core/receipt');
 const receiptDesign = require('../core/receipt-design');
+const lan = require('../core/lan');
 const printService = require('../core/print/service');
 
 const VERSION = require('../../package.json').version;
@@ -32,6 +33,8 @@ function permFor(method, p) {
   if (p.startsWith('/api/complaints')) return 'customers';
   if (p.startsWith('/api/calls') || p.startsWith('/api/callcenter')) return 'customers';
   if (p.startsWith('/api/receipt-design')) return 'settings';
+  if (p.startsWith('/api/devices')) return 'settings';
+  if (p.startsWith('/api/lan')) return 'settings';
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -225,6 +228,31 @@ function reportItems(db, range) {
   } };
 }
 
+// One row per install. The device names itself with a fingerprint kept in its own storage,
+// so the same laptop is the same device every time it signs in, and the shop can see and
+// sign out any device without touching the others.
+function deviceFor(db, req, user) {
+  const fingerprint = String(req.headers['x-device-id'] || '').trim();
+  if (!fingerprint) return null;
+  let rawName = String(req.headers['x-device-name'] || '').trim();
+  // a device name is Arabic, and an HTTP header only carries Latin-1: the client sends it
+  // percent-encoded and the server turns it back into words here
+  try { rawName = decodeURIComponent(rawName); } catch { /* plain ASCII name */ }
+  const name = rawName || 'جهاز';
+  const ip = String(req.headers['x-forwarded-for'] || (req.socket && req.socket.remoteAddress) || '').replace('::ffff:', '');
+  const now = nowLocal();
+  let row = db.prepare('SELECT * FROM devices WHERE fingerprint=?').get(fingerprint);
+  if (!row) {
+    const id = db.prepare('INSERT INTO devices(branch_id,name,kind,fingerprint,ip,last_seen,created_at) VALUES(?,?,?,?,?,?,?)')
+      .run(user ? user.branch_id : null, name, 'client', fingerprint, ip, now, now).lastInsertRowid;
+    row = db.prepare('SELECT * FROM devices WHERE id=?').get(id);
+  } else {
+    db.prepare('UPDATE devices SET name=?, ip=?, last_seen=? WHERE id=?').run(name, ip, now, row.id);
+    row = db.prepare('SELECT * FROM devices WHERE id=?').get(row.id);
+  }
+  return row;
+}
+
 function createServer(opts = {}) {
   const db = opts.db;
   const renderPng = opts.renderPng || null;
@@ -240,11 +268,46 @@ function createServer(opts = {}) {
       const token = req.headers['x-token'] || url.searchParams.get('t');
       const session = token ? db.prepare('SELECT * FROM sessions WHERE token=?').get(token) : null;
       const user = session ? db.prepare('SELECT id,name,role,role_id,branch_id FROM users WHERE id=?').get(session.user_id) : null;
+      // a session that predates device tracking (an upgrade, or a token handed over from
+      // another screen) belongs to the device that is using it, so it can be signed out
+      if (session && !session.device_id && req.headers['x-device-id']) {
+        const bound = deviceFor(db, req, user);
+        if (bound) {
+          db.prepare('UPDATE sessions SET device_id=? WHERE token=?').run(bound.id, session.token);
+          session.device_id = bound.id;
+        }
+      }
       const lic = license.state(db);
 
       // ---- public routes
       if (p === '/api/health' && req.method === 'GET') {
         return json(res, 200, { ok: true, version: VERSION, time: new Date().toISOString() });
+      }
+      // what another device on the LAN asks before it opens this one
+      if (p === '/api/ping' && req.method === 'GET') {
+        return json(res, 200, {
+          ok: true, app: 'smartrescafe', version: VERSION,
+          name: getSetting(db, 'restaurant_name', 'Smart ResCafe'),
+          device: opts.deviceName || 'الجهاز الرئيسي',
+          branch: (db.prepare('SELECT name FROM branches LIMIT 1').get() || {}).name || '',
+          time: new Date().toISOString(),
+        });
+      }
+      // Which mode this device is in, and whether the main device answers right now. Public
+      // on purpose: the second device has to decide this before anyone signs in on it.
+      if (p === '/api/device-mode' && req.method === 'GET') {
+        const role = getSetting(db, 'device_role', 'main');
+        const mainUrl = getSetting(db, 'main_server_url', '');
+        let ping = null;
+        if (role === 'client' && mainUrl) ping = await lan.probe(mainUrl);
+        return json(res, 200, { role, main_url: mainUrl, name: getSetting(db, 'device_name', ''), ping, version: VERSION });
+      }
+      if (p === '/api/lan/servers' && req.method === 'GET') {
+        const device = deviceFor(db, req, null);
+        return json(res, 200, {
+          servers: lan.list(),
+          self: { device: device ? device.name : null, addresses: lan.lanAddresses(), port: opts.port || null, beacon: lan.BEACON_PORT },
+        });
       }
       if (p === '/api/login' && req.method === 'POST') {
         const { userId, pin } = await readBody(req);
@@ -256,10 +319,16 @@ function createServer(opts = {}) {
         }
         const t = crypto.randomBytes(24).toString('hex');
         const now = new Date();
-        db.prepare('INSERT INTO sessions(token,user_id,created_at,expires_at) VALUES(?,?,?,?)')
-          .run(t, u.id, now.toISOString(), new Date(now.getTime() + 12 * 3600e3).toISOString());
-        audit(db, u.id, 'login', 'user', u.id, { role: u.role });
-        return json(res, 200, { token: t, user: { id: u.id, name: u.name, role: u.role } });
+        // the session belongs to the device that signed in, so signing a device out later
+        // leaves every other device exactly where it was
+        const device = deviceFor(db, req, u);
+        db.prepare('INSERT INTO sessions(token,user_id,created_at,expires_at,device_id) VALUES(?,?,?,?,?)')
+          .run(t, u.id, now.toISOString(), new Date(now.getTime() + 12 * 3600e3).toISOString(), device ? device.id : null);
+        audit(db, u.id, 'login', 'user', u.id, { role: u.role, device: device ? device.name : null });
+        return json(res, 200, {
+          token: t, user: { id: u.id, name: u.name, role: u.role },
+          device: device ? { id: device.id, name: device.name } : null,
+        });
       }
       const imgMatch = p.match(/^\/api\/images\/(.+)$/);
       if (imgMatch && req.method === 'GET') {
@@ -291,6 +360,48 @@ function createServer(opts = {}) {
       const perms = permsOf(db, user);
       const need = permFor(req.method, p);
       if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+
+      // ---- devices and the shop network
+      let dm;
+      if (p === '/api/devices' && req.method === 'GET') {
+        const me = deviceFor(db, req, user);
+        const rows = db.prepare(`SELECT d.*, (SELECT COUNT(*) FROM sessions s WHERE s.device_id=d.id) sessions,
+            (SELECT u.name FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.device_id=d.id ORDER BY s.created_at DESC LIMIT 1) user_name
+          FROM devices d ORDER BY d.last_seen DESC`).all();
+        return json(res, 200, {
+          devices: rows.map((d) => ({ ...d, current: !!(me && me.id === d.id) })),
+          current: me ? me.id : null,
+          network: lan.list(),
+          self: { addresses: lan.lanAddresses(), port: opts.port || null },
+        });
+      }
+      if ((dm = p.match(/^\/api\/devices\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(dm[1]);
+        const dev = db.prepare('SELECT * FROM devices WHERE id=?').get(id);
+        if (!dev) return json(res, 404, { error: 'الجهاز مش موجود' });
+        if (b.name !== undefined) db.prepare('UPDATE devices SET name=? WHERE id=?').run(String(b.name).slice(0, 60) || dev.name, id);
+        if (b.kind === 'main' || b.kind === 'client') {
+          db.prepare("UPDATE devices SET kind='client' WHERE kind='main'").run();
+          db.prepare('UPDATE devices SET kind=? WHERE id=?').run(b.kind, id);
+        }
+        audit(db, user.id, 'device_update', 'device', id, b);
+        return json(res, 200, { device: db.prepare('SELECT * FROM devices WHERE id=?').get(id) });
+      }
+      if ((dm = p.match(/^\/api\/devices\/(\d+)\/revoke$/)) && req.method === 'POST') {
+        const id = Number(dm[1]);
+        const dev = db.prepare('SELECT * FROM devices WHERE id=?').get(id);
+        if (!dev) return json(res, 404, { error: 'الجهاز مش موجود' });
+        const info = db.prepare('DELETE FROM sessions WHERE device_id=?').run(id);
+        db.prepare('UPDATE devices SET active=0 WHERE id=?').run(id);
+        audit(db, user.id, 'device_revoke', 'device', id, { sessions: info.changes });
+        return json(res, 200, { revoked: info.changes, device: db.prepare('SELECT * FROM devices WHERE id=?').get(id) });
+      }
+      if (p === '/api/lan/probe' && req.method === 'POST') {
+        const b = await readBody(req);
+        const r = await lan.probe(String(b.url || ''));
+        return json(res, 200, { result: r });
+      }
 
       if (p === '/api/license/relay' && req.method === 'GET') {
         return json(res, 200, { relay: relay.state(db), license: license.state(db) });

@@ -35,6 +35,9 @@ function migrate(db) {
   // the balance a material starts with, and the minimum an item should keep on hand
   if (!cols('stock_items').includes('opening_qty')) db.exec('ALTER TABLE stock_items ADD COLUMN opening_qty REAL NOT NULL DEFAULT 0');
   if (!cols('items').includes('min_qty')) db.exec('ALTER TABLE items ADD COLUMN min_qty REAL NOT NULL DEFAULT 0');
+  // multi-device: every session belongs to the device that opened it, so one device can be
+  // signed out without touching the till next to it
+  if (!cols('sessions').includes('device_id')) db.exec('ALTER TABLE sessions ADD COLUMN device_id INTEGER');
   // the payments check has to grow to accept a loyalty-points line, so rebuild the table
   const paySql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='payments'").get();
   if (paySql && !paySql.sql.includes("'points'")) {

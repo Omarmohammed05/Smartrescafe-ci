@@ -191,3 +191,11 @@ CREATE TABLE IF NOT EXISTS calls (
   outcome TEXT NOT NULL DEFAULT 'ordered' CHECK(outcome IN ('ordered','no_answer','info','cancelled','complaint')),
   order_id INTEGER, notes TEXT, user_id INTEGER);
 CREATE INDEX IF NOT EXISTS calls_at ON calls(at);
+
+-- ---- devices: one row per install that signs in on this branch -------------------
+CREATE TABLE IF NOT EXISTS devices (
+  id INTEGER PRIMARY KEY, branch_id INTEGER, name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'main' CHECK(kind IN ('main','client')),
+  fingerprint TEXT UNIQUE, ip TEXT, last_seen TEXT, created_at TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1);
+CREATE INDEX IF NOT EXISTS devices_seen ON devices(last_seen);

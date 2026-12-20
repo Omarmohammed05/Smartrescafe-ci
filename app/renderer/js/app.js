@@ -3,12 +3,38 @@
 // ------------------------------------------------------------------ api
 const S = { token: null, user: null, boot: null, route: '#/tables', order: null, area: null, cat: null, selItem: null };
 
+// Every install names itself once and keeps that name, so the shop can see which device a
+// session belongs to and sign one device out without disturbing the others.
+function deviceIdentity() {
+  let id = localStorage.getItem('srcf_device_id');
+  if (!id) { id = 'dev-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem('srcf_device_id', id); }
+  let name = localStorage.getItem('srcf_device_name');
+  if (!name) {
+    const ua = navigator.userAgent || '';
+    const kind = /Mac/i.test(ua) ? 'ماك بوك' : /Windows/i.test(ua) ? 'ويندوز' : /Android/i.test(ua) ? 'أندرويد' : 'جهاز';
+    name = kind + ' · ' + id.slice(-4);
+    localStorage.setItem('srcf_device_name', name);
+  }
+  return { id, name };
+}
+const DEVICE = deviceIdentity();
+
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    method: opts.method || 'GET',
-    headers: { 'content-type': 'application/json', ...(S.token ? { 'x-token': S.token } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined,
-  });
+  let res;
+  try {
+    res = await fetch('/api' + path, {
+      method: opts.method || 'GET',
+      headers: {
+        'content-type': 'application/json',
+        'x-device-id': DEVICE.id, 'x-device-name': encodeURIComponent(DEVICE.name),
+        ...(S.token ? { 'x-token': S.token } : {}),
+      },
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    });
+  } catch (e) {
+    // a network failure, not an answer from the server: the main device is unreachable
+    const err = new Error('الجهاز الرئيسي مش متاح'); err.status = 0; err.network = true; throw err;
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(data.error || 'خطأ'); e.status = res.status; e.data = data; throw e; }
   return data;
@@ -239,6 +265,7 @@ function sidebarItems() {
     { href: '#/settings', icon: ICON.settings, label: 'الإعدادات', perm: 'settings' },
     { href: '#/printers', icon: ICON.printer, label: 'الطابعات', perm: 'settings' },
     { href: '#/receipt-designer', icon: ICON.reports, label: 'تصميم الفاتورة', perm: 'settings' },
+    { href: '#/devices', icon: ICON.staff, label: 'الأجهزة والشبكة', perm: 'settings' },
     { href: '#/license', icon: ICON.license, label: 'الترخيص', perm: 'license' },
   ];
   // the sidebar only offers what the role can actually open; the API refuses the rest anyway
@@ -523,6 +550,15 @@ const ENTITY = {
   item: { menu: itemMenu, load: async (id) => dbItem(id) },
   line: { menu: lineMenu, load: async (id) => (S.order ? S.order.items.find((x) => x.id === id) : null) },
   order: { menu: orderMenu, load: async (id) => (await api('/orders/' + id)).order },
+  device: { menu: (d) => [
+      { id: 'rename', icon: ICON.settings, label: 'تغيير الاسم', action: () => formModal({
+          title: 'اسم الجهاز', fields: [{ key: 'name', label: 'الاسم' }], values: { name: d.name },
+          onSubmit: async (v) => { await api('/devices/' + d.id, { method: 'PATCH', body: { name: v.name } }); toast('الاسم اتغير'); screenDevices(); } }) },
+      { id: 'main', icon: ICON.lock, label: 'خليه الجهاز الرئيسي', disabled: d.kind === 'main', action: async () => {
+          await api('/devices/' + d.id, { method: 'PATCH', body: { kind: 'main' } }); toast('بقى الرئيسي'); screenDevices(); } },
+      { id: 'revoke', icon: ICON.lock, label: 'خروج الجهاز من الحساب', disabled: d.current, action: async () => {
+          await api('/devices/' + d.id + '/revoke', { method: 'POST' }); toast('الجهاز خرج'); screenDevices(); } },
+    ], load: async (id) => (await api('/devices')).devices.find((x) => x.id === id) },
   call: { menu: (x) => [
       { id: 'ordered', icon: ICON.orders, label: 'سجّلها كطلب', action: async () => { await api('/calls/' + x.id, { method: 'PATCH', body: { outcome: 'ordered' } }); toast('اتحدثت'); screenCallCentre(x.phone); } },
       { id: 'noanswer', icon: ICON.clock, label: 'مردش', action: async () => { await api('/calls/' + x.id, { method: 'PATCH', body: { outcome: 'no_answer' } }); toast('اتحدثت'); screenCallCentre(x.phone); } },
@@ -2265,6 +2301,144 @@ function toastPrint(r, prefix) {
   toast(`${prefix ? prefix + ' — ' : ''}الطباعة فشلت: ${r.error}`, true);
 }
 
+// ------------------------------------------------------------------ devices & the shop network
+// One branch, several devices. Each device signs in for itself, the main device holds the
+// data, and the others find it on the shop network without anyone typing an address.
+function timeAgo(ts) {
+  const t = Date.parse(String(ts || '').replace(' ', 'T'));
+  if (!Number.isFinite(t)) return '—';
+  const mins = Math.round((Date.now() - t) / 60000);
+  if (mins < 1) return 'دلوقتي';
+  if (mins < 60) return `من ${mins} دقيقة`;
+  const h = Math.round(mins / 60);
+  if (h < 24) return `من ${h} ساعة`;
+  return `من ${Math.round(h / 24)} يوم`;
+}
+
+async function screenDevices() {
+  const [data, st] = await Promise.all([api('/devices'), api('/settings')]);
+  const s = st.settings;
+  const role = s.device_role || 'main';
+  const mainUrl = s.main_server_url || '';
+  const html = `<div class="strip">
+    <span class="stat">أجهزة الفرع <b>${data.devices.length}</b></span>
+    <span class="stat">الجهاز ده <b>${esc(s.device_name || DEVICE.name)}</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="refresh">تحديث</button>
+  </div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>الأجهزة المسجلة</h3>
+      <div class="grid-hd olist-hd" style="grid-template-columns:1.4fr 90px 1fr 1fr 150px">
+        <span>الجهاز</span><span>النوع</span><span>آخر ظهور</span><span>اللي داخل عليه</span><span></span></div>
+      ${data.devices.length ? data.devices.map((d) => `<div class="olist-row" data-entity="device:${d.id}"
+        style="grid-template-columns:1.4fr 90px 1fr 1fr 150px;${d.current ? 'background:#FFFDF3' : ''}">
+        <span><b>${esc(d.name)}</b>${d.current ? ' <span style="color:#B8891B;font-size:11px">(الجهاز ده)</span>' : ''}
+          <span style="display:block;color:#6B7280;font-size:11px;direction:ltr;text-align:right">${esc(d.ip || '')}</span></span>
+        <span>${d.kind === 'main' ? 'رئيسي' : 'فرعي'}</span>
+        <span>${timeAgo(d.last_seen)}</span>
+        <span>${d.user_name ? esc(d.user_name) : '<span style="color:#9AA0AE">مش داخل</span>'}${d.sessions ? ` <span style="color:#6B7280;font-size:11px">(${d.sessions})</span>` : ''}</span>
+        <span>${d.current ? '' : `<button class="btn ghost" data-revoke="${d.id}" style="padding:3px 8px;font-size:11px">خروج الجهاز</button>`}</span>
+      </div>`).join('') : '<div class="empty">مفيش أجهزة مسجلة لسه</div>'}
+      <p style="color:#6B7280;font-size:11.5px;padding:0 12px 12px">كليك يمين على أي جهاز: تغيير الاسم، خليه رئيسي، أو خروجه من الحساب.</p>
+    </div>
+    <div>
+      <div class="panel" style="margin-bottom:12px"><h3>جهاز على الشبكة</h3><div style="padding:12px">
+        <p style="margin:0 0 8px;color:#3A4051;font-size:12.5px">الأجهزة التانية اللي شغالة على نفس الشبكة بتظهر هنا لوحدها. اضغط «افتح» عشان تشتغل عليها بجهازك.</p>
+        ${data.network.length ? data.network.map((n) => `<div class="kv" style="align-items:center">
+          <span><b>${esc(n.name)}</b><span style="display:block;color:#6B7280;font-size:11px;direction:ltr;text-align:right">${esc(n.url)}</span></span>
+          <span style="display:flex;gap:6px"><button class="btn green" data-open="${esc(n.url)}" style="padding:3px 10px;font-size:11px">افتح</button></span></div>`).join('')
+          : '<div class="empty">مفيش أجهزة تانية ظاهرة دلوقتي</div>'}
+        ${(data.self && data.self.addresses && data.self.addresses.length) ? `<div class="note" style="margin-top:8px">عنوان الجهاز ده على الشبكة: <b style="direction:ltr;display:inline-block">${esc(data.self.addresses.join(' · '))}</b>${data.self.port ? ':' + data.self.port : ''}</div>` : ''}
+        <div style="display:flex;gap:6px;margin-top:10px">
+          <input id="dev-url" dir="ltr" placeholder="http://192.168.1.10:4173" value="${esc(mainUrl)}" style="flex:1;padding:6px;border:1px solid #D9DCE6;border-radius:6px">
+          <button class="btn ghost" data-act="probe">اختبر</button>
+        </div>
+        <div id="dev-msg" style="margin-top:8px"></div>
+      </div></div>
+      <div class="panel"><h3>وضع الجهاز</h3><div style="padding:12px">
+        <div class="kv"><span>الوضع الحالي</span><b>${role === 'client' ? 'جهاز فرعي (بيشتغل على جهاز رئيسي)' : 'جهاز رئيسي (البيانات هنا)'}</b></div>
+        <div class="kv"><span>الجهاز الرئيسي</span><b style="direction:ltr">${esc(mainUrl || '—')}</b></div>
+        <div style="display:flex;gap:6px;margin-top:10px;flex-wrap:wrap">
+          <button class="btn green" data-act="be-main">خلي الجهاز ده رئيسي</button>
+          <button class="btn ghost" data-act="be-client">خلي الجهاز ده فرعي</button>
+        </div>
+        <p style="color:#6B7280;font-size:11.5px;margin-top:10px">الجهاز الفرعي بيسأل الرئيسي كل ما يفتح. لو الرئيسي مقفول، البرنامج بيقول كده بوضوح بدل ما يفضل يحاول في السكوت.</p>
+      </div></div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/devices');
+  document.querySelector('[data-act="refresh"]').onclick = () => screenDevices();
+  document.querySelectorAll('[data-open]').forEach((b) => b.onclick = () => window.open(b.dataset.open, '_blank'));
+  document.querySelectorAll('[data-revoke]').forEach((b) => b.onclick = async () => {
+    const r = await api('/devices/' + b.dataset.revoke + '/revoke', { method: 'POST' });
+    toast(`الجهاز خرج من ${r.revoked} جلسة`);
+    screenDevices();
+  });
+  const msg = (html2) => { const el2 = $('#dev-msg'); if (el2) el2.innerHTML = html2; };
+  document.querySelector('[data-act="probe"]').onclick = async () => {
+    const url = ($('#dev-url').value || '').trim();
+    if (!url) return msg('<div class="note bad">اكتب عنوان الجهاز الرئيسي الأول</div>');
+    const r = await api('/lan/probe', { method: 'POST', body: { url } });
+    msg(r.result.ok
+      ? `<div class="note">لقيناه: ${esc(r.result.name || '')} · ${esc(r.result.device || '')} · نسخة ${esc(r.result.version || '')}</div>`
+      : `<div class="note bad">مش قادر أوصل: ${esc(r.result.error || 'الجهاز مش بيرد')}</div>`);
+  };
+  document.querySelector('[data-act="be-main"]').onclick = async () => {
+    await api('/settings', { method: 'PATCH', body: { device_role: 'main', main_server_url: '' } });
+    toast('الجهاز ده بقى الرئيسي');
+    screenDevices();
+  };
+  document.querySelector('[data-act="be-client"]').onclick = async () => {
+    const url = ($('#dev-url').value || '').trim();
+    if (!url) return msg('<div class="note bad">اكتب عنوان الجهاز الرئيسي الأول</div>');
+    const r = await api('/lan/probe', { method: 'POST', body: { url } });
+    if (!r.result.ok) return msg(`<div class="note bad">مش قادر أوصل للجهاز ده: ${esc(r.result.error || '')}</div>`);
+    await api('/settings', { method: 'PATCH', body: { device_role: 'client', main_server_url: url } });
+    toast('الجهاز ده بقى فرعي — هيفتح على الجهاز الرئيسي');
+    screenDevices();
+  };
+}
+
+// A client device asks the main one before it does anything. If the main is off, it says so
+// in plain words with a retry, instead of showing an empty till.
+async function clientGate(url, message) {
+  const app = $('#app');
+  app.innerHTML = `<div class="login"><div class="card" style="max-width:460px">
+    <div class="logo">${CUP}</div>
+    <h1>Smart ResCafe</h1>
+    <p class="sub">الجهاز ده بيشتغل على الجهاز الرئيسي</p>
+    <div class="note bad" id="gate-msg" style="margin:14px 0;text-align:center">${esc(message || 'بندوّر على الجهاز الرئيسي…')}</div>
+    <div class="kv" style="justify-content:center;gap:14px"><span>العنوان</span><b style="direction:ltr;overflow-wrap:anywhere;max-width:280px">${esc(url || '—')}</b></div>
+    <div style="display:flex;gap:8px;justify-content:center;margin-top:14px">
+      <button class="btn amber" id="retry">حاول تاني</button>
+      <button class="btn ghost" id="local">اشتغل على الجهاز ده لوحده</button>
+    </div>
+    <p style="color:#9AA0AE;font-size:11px;margin-top:14px;text-align:center">لو الرئيسي مقفول: افتحه الأول، أو اسأل صاحب المحل يظبط الشبكة.</p>
+  </div></div>`;
+  const retry = async () => {
+    const btn = app.querySelector('#retry');
+    if (btn) btn.disabled = true;
+    const mode = await fetch('/api/device-mode').then((r) => r.json()).catch(() => null);
+    if (mode && mode.ping && mode.ping.ok) {
+      const m = app.querySelector('#gate-msg');
+      if (m) m.innerHTML = 'لقيناه — بنفتح…';
+      setTimeout(() => { location.href = mode.main_url; }, 500);
+      return;
+    }
+    clientGate(url, (mode && mode.ping && mode.ping.error) || 'الجهاز الرئيسي مش بيرد');
+  };
+  app.querySelector('#retry').onclick = retry;
+  app.querySelector('#local').onclick = async () => {
+    await fetch('/api/settings', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', 'x-device-id': DEVICE.id, 'x-device-name': encodeURIComponent(DEVICE.name), ...(S.token ? { 'x-token': S.token } : {}) },
+      body: JSON.stringify({ device_role: 'main', main_server_url: '' }),
+    }).catch(() => {});
+    location.reload();
+  };
+  setTimeout(retry, 1200);
+}
+
 // ------------------------------------------------------------------ receipt designer
 // The receipt lines are arranged here: drag to reorder, hide what the shop doesn't want,
 // align and size each line, and watch an 80mm preview update before saving.
@@ -2565,6 +2739,7 @@ async function go(hash) {
     if (hash.startsWith('#/menu')) return await screenMenu();
     if (hash.startsWith('#/printers')) return await screenPrinters();
     if (hash.startsWith('#/receipt-designer')) return await screenReceiptDesigner();
+    if (hash.startsWith('#/devices')) return await screenDevices();
     if (hash.startsWith('#/license')) return await screenLicense();
     if (hash.startsWith('#/kitchen')) return await screenKitchen();
     if (hash.startsWith('#/buy')) return await screenStock();
@@ -2605,6 +2780,11 @@ window.addEventListener('keydown', (e) => {
 });
 
 (async function init() {
+  // a device set to work off the main one checks it before showing anything else
+  const mode = await fetch('/api/device-mode').then((r) => r.json()).catch(() => null);
+  if (mode && mode.role === 'client' && mode.main_url) {
+    return clientGate(mode.main_url, mode.ping && mode.ping.ok ? 'بنفتح على الجهاز الرئيسي…' : (mode.ping && mode.ping.error));
+  }
   const urlToken = new URLSearchParams(location.search).get('t');
   if (urlToken) { S.token = urlToken; sessionStorage.setItem('srcf_token', urlToken); }
   else S.token = sessionStorage.getItem('srcf_token');
