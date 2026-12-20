@@ -9,7 +9,7 @@
 //   ADMIN_TOKEN          the password for /admin
 // Binding:
 //   DB  D1 database with relay/schema.sql applied
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, PRODUCT } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT } from './core.mjs';
 
 const json = (body, code = 200) =>
   new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -18,17 +18,15 @@ async function readJson(req) {
   try { return await req.json(); } catch { return {}; }
 }
 
-function b64ToBytes(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
+// the secret may be base64 DER, a hex seed, or a PEM with literal \n — secretToDer sorts that out
+async function signingKey(secret) {
+  return crypto.subtle.importKey('pkcs8', secretToDer(secret), { name: 'Ed25519' }, true, ['sign']);
 }
 
 // Ed25519 in WebCrypto: the same key the app already carries the public half of, so a
 // licence from the relay verifies with the exact code path an offline file uses.
-async function signPayload(payload, pkcs8B64) {
-  const key = await crypto.subtle.importKey('pkcs8', b64ToBytes(pkcs8B64), { name: 'Ed25519' }, false, ['sign']);
+async function signPayload(payload, secret) {
+  const key = await signingKey(secret);
   const sig = await crypto.subtle.sign({ name: 'Ed25519' }, key, new TextEncoder().encode(canonical(payload)));
   let bin = '';
   for (const b of new Uint8Array(sig)) bin += String.fromCharCode(b);
@@ -37,8 +35,8 @@ async function signPayload(payload, pkcs8B64) {
 
 // The name of the key this worker signs with. The app computes the same name from the
 // public half it carries, so a deployment with the wrong secret is caught on the first check.
-async function keyName(pkcs8B64) {
-  const key = await crypto.subtle.importKey('pkcs8', b64ToBytes(pkcs8B64), { name: 'Ed25519' }, true, ['sign']);
+async function keyName(secret) {
+  const key = await signingKey(secret);
   const jwk = await crypto.subtle.exportKey('jwk', key);
   const bin = atob(String(jwk.x).replace(/-/g, '+').replace(/_/g, '/'));
   const raw = new Uint8Array(bin.length);

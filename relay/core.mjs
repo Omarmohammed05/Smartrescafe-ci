@@ -67,3 +67,34 @@ export function cleanRequest(body) {
   if (product !== PRODUCT) return { error: 'المنتج مش معروف' };
   return { product, device, shop: String(body.shop || '').slice(0, 120), phone: String(body.phone || '').slice(0, 40) };
 }
+
+// The secret arrives from a dashboard field, which carries one line of printable text. Accept
+// the three shapes a deployer might paste and normalise them to PKCS#8 DER bytes:
+//   1. base64 of the PKCS#8 DER (48 bytes for Ed25519 — the recommended shape, 64 chars)
+//   2. the 32-byte seed as hex (64 chars)
+//   3. a PEM whose newlines were written as literal \n
+export function secretToDer(secret) {
+  const s = String(secret == null ? '' : secret).trim();
+  if (!s) throw new Error('LICENSE_SIGNING_KEY is empty');
+  const b64 = (t) => {
+    const norm = t.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+    const bin = atob(norm + '='.repeat((4 - (norm.length % 4)) % 4));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  if (s.includes('BEGIN') || s.includes('\\n')) {
+    const pem = s.replace(/\\n/g, '\n');
+    return b64(pem.replace(/-----[^-]+-----/g, ''));
+  }
+  if (/^[0-9a-fA-F]{64}$/.test(s) && !/[+/=]/.test(s)) {
+    const seed = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) seed[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
+    // Ed25519 PKCS#8 wrapper: 302e020100300506032b657004220420 || seed
+    const prefix = Uint8Array.from([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]);
+    const der = new Uint8Array(prefix.length + 32);
+    der.set(prefix, 0); der.set(seed, prefix.length);
+    return der;
+  }
+  return b64(s);
+}

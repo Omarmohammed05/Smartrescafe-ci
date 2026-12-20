@@ -629,6 +629,7 @@ await call('PATCH', '/api/settings', { loyalty_earn_per: 10 }, tok);
 // ------------------------------------------------------------------ licence relay (online licensing)
 import { startRelay } from '../relay/local.mjs';
 import * as relayCore from '../relay/core.mjs';
+import { pathToFileURL } from 'node:url';
 const relay = require('../app/core/relay.js');
 const dbModule = require('../app/core/db.js');
 
@@ -749,8 +750,82 @@ dbModule.setSetting(db, 'license_relay_url', '');
 license.deactivate(db);
 db.prepare("UPDATE license_state SET trial_started_at=datetime('now'), tamper_flag=0, last_seen_at=datetime('now') WHERE id=1").run();
 
-server.close();
 
-// ------------------------------------------------------------------ summary
+// ------------------------------------------------------------------ the single-file Worker
+// The dashboard deployment pastes one file with no imports. Prove that exact file runs: it is
+// imported here as a module, given a D1 shim over the same schema, and driven through the
+// whole device flow.
+const bundlePath = path.join(import.meta.dirname, '..', 'relay', 'smartrescafe-licence-worker.js');
+check('bundle: the single-file worker exists', fs.existsSync(bundlePath), 'missing relay/smartrescafe-licence-worker.js');
+const bundleSrc = fs.readFileSync(bundlePath, 'utf8');
+eq('bundle: it carries no imports', /^\s*import\s/m.test(bundleSrc), false);
+eq('bundle: it carries the admin page', bundleSrc.includes('تراخيص Smart ResCafe'), true);
+const bundleAsModule = path.join(tmp, 'worker-bundle.mjs');
+fs.copyFileSync(bundlePath, bundleAsModule);
+const workerMod = await import(pathToFileURL(bundleAsModule).href);
+
+const memDb = new (require('better-sqlite3'))(':memory:');
+memDb.exec(fs.readFileSync(path.join(import.meta.dirname, '..', 'relay', 'schema.sql'), 'utf8'));
+const d1 = {
+  prepare(sql) {
+    const st = {
+      args: [],
+      bind(...a) { st.args = a; return st; },
+      async first() { return memDb.prepare(sql).get(...st.args) ?? null; },
+      async all() { return { results: memDb.prepare(sql).all(...st.args) }; },
+      async run() { memDb.prepare(sql).run(...st.args); return { success: true }; },
+    };
+    return st;
+  },
+};
+const bundleEnv = {
+  DB: d1,
+  ADMIN_TOKEN: 'bundle-token',
+  LICENSE_SIGNING_KEY: testKeys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+};
+const workerFetch = async (path2, body, token) => {
+  const res = await workerMod.default.fetch(new Request('https://relay.test' + path2, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json', ...(token ? { 'x-admin-token': token } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  }), bundleEnv);
+  return { status: res.status, body: await res.json().catch(() => ({})) };
+};
+
+const bHealth = await workerFetch('/health');
+eq('bundle: health answers', bHealth.status, 200);
+eq('bundle: the bundle signs with the key the app trusts', bHealth.body.key, license.keyFingerprint());
+eq('bundle: a device registers', (await workerFetch('/api/licence/request', { product: 'smartrescafe', device })).body.status, 'pending');
+eq('bundle: the admin list is protected', (await workerFetch('/api/admin/devices', null, 'nope')).status, 401);
+eq('bundle: the admin sees it', (await workerFetch('/api/admin/devices', null, 'bundle-token')).body.devices.length, 1);
+await workerFetch('/api/admin/approve', { device, days: 90 }, 'bundle-token');
+const bCheck = await workerFetch('/api/licence/check', { product: 'smartrescafe', device });
+eq('bundle: an approved device gets a licence', bCheck.body.status, 'active');
+eq('bundle: the licence verifies', license.verifyLicense(bCheck.body.licence).ok, true);
+const bIssue = await workerFetch('/api/admin/issue', { device, days: 30 }, 'bundle-token');
+eq('bundle: the admin can issue an offline file', license.verifyLicense(bIssue.body.licence).ok, true);
+eq('bundle: the offline file is marked as a file', JSON.parse(bIssue.body.licence).source, 'file');
+eq('bundle: revoking works', (await workerFetch('/api/admin/revoke', { device }, 'bundle-token')).body.ok, true);
+eq('bundle: a revoked device is refused', (await workerFetch('/api/licence/check', { product: 'smartrescafe', device })).body.status, 'revoked');
+eq('bundle: the admin page is served', (await workerFetch('/admin')).status, 200);
+
+// the dashboard carries one line of text, so the secret must accept the shapes a deployer can paste
+const derB64 = testKeys.privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+const seedHex = testKeys.privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32).toString('hex');
+const pemWithEscapes = testKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).trim().replace(/\n/g, '\\n');
+const nameFor = async (secret) => {
+  const res = await workerMod.default.fetch(new Request('https://relay.test/health'), { DB: d1, ADMIN_TOKEN: 'x', LICENSE_SIGNING_KEY: secret });
+  return (await res.json()).key;
+};
+eq('secret: base64 DER is accepted', await nameFor(derB64), license.keyFingerprint());
+eq('secret: a hex seed is accepted', await nameFor(seedHex), license.keyFingerprint());
+eq('secret: a PEM with literal \\n is accepted', await nameFor(pemWithEscapes), license.keyFingerprint());
+eq('secret: the three shapes name the same key', await nameFor(seedHex) === await nameFor(derB64), true);
+const signedWithSeed = await workerMod.default.fetch(new Request('https://relay.test/api/admin/issue', {
+  method: 'POST', headers: { 'content-type': 'application/json', 'x-admin-token': 'x' },
+  body: JSON.stringify({ device, days: 30 }),
+}), { DB: d1, ADMIN_TOKEN: 'x', LICENSE_SIGNING_KEY: seedHex });
+eq('secret: a hex seed still produces a verifiable licence', license.verifyLicense((await signedWithSeed.json()).licence).ok, true);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); process.exit(1); }
