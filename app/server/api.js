@@ -243,8 +243,13 @@ function deviceFor(db, req, user) {
   const now = nowLocal();
   let row = db.prepare('SELECT * FROM devices WHERE fingerprint=?').get(fingerprint);
   if (!row) {
+    // a copy registers with the role it is configured for, but a branch only has one main
+    // device: if one is already registered, a newcomer joins as a client
+    const wanted = getSetting(db, 'device_role', 'main') === 'client' ? 'client' : 'main';
+    const existingMain = db.prepare("SELECT id FROM devices WHERE kind='main' AND active=1 LIMIT 1").get();
+    const kind = wanted === 'main' && existingMain ? 'client' : wanted;
     const id = db.prepare('INSERT INTO devices(branch_id,name,kind,fingerprint,ip,last_seen,created_at) VALUES(?,?,?,?,?,?,?)')
-      .run(user ? user.branch_id : null, name, 'client', fingerprint, ip, now, now).lastInsertRowid;
+      .run(user ? user.branch_id : null, name, kind, fingerprint, ip, now, now).lastInsertRowid;
     row = db.prepare('SELECT * FROM devices WHERE id=?').get(id);
   } else {
     db.prepare('UPDATE devices SET name=?, ip=?, last_seen=? WHERE id=?').run(name, ip, now, row.id);
@@ -824,6 +829,16 @@ function createServer(opts = {}) {
       if (p === '/api/settings' && req.method === 'PATCH') {
         const b = await readBody(req);
         for (const [k, v] of Object.entries(b)) setSetting(db, k, v);
+        // the device's role is stored twice on purpose: the setting says how this copy is
+        // configured, the devices row says how the shop sees it. Keep them in step here so
+        // the screen can never show «رئيسي» in one place and «فرعي» in another.
+        if (b.device_role === 'main' || b.device_role === 'client') {
+          const me = deviceFor(db, req, user);
+          if (me) {
+            if (b.device_role === 'main') db.prepare("UPDATE devices SET kind='client' WHERE kind='main' AND id<>?").run(me.id);
+            db.prepare('UPDATE devices SET kind=?, active=1 WHERE id=?').run(b.device_role, me.id);
+          }
+        }
         audit(db, user.id, 'settings_update', 'settings', null, Object.keys(b));
         return json(res, 200, { ok: true });
       }

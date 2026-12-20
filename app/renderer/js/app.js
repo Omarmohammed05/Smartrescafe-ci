@@ -2318,7 +2318,10 @@ function timeAgo(ts) {
 async function screenDevices() {
   const [data, st] = await Promise.all([api('/devices'), api('/settings')]);
   const s = st.settings;
-  const role = s.device_role || 'main';
+  // the device row is the shop's view of this copy, and the setting is how the copy is
+  // configured; the two are kept in step by the server, and the row wins if they ever differ
+  const mine = data.devices.find((d) => d.current);
+  const role = (mine && mine.kind) || s.device_role || 'main';
   const mainUrl = s.main_server_url || '';
   const html = `<div class="strip">
     <span class="stat">أجهزة الفرع <b>${data.devices.length}</b></span>

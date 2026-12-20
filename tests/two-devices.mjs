@@ -73,6 +73,7 @@ try {
   check('each device carries the user signed in on it', counter.user_name === 'عمر' && waiterDev.user_name === 'ويتر ١', JSON.stringify([counter.user_name, waiterDev.user_name]));
   check('the calling device is marked as current', counter.current === true && waiterDev.current === false);
   check('the devices are told apart by fingerprint', counter.fingerprint === 'device-counter' && waiterDev.fingerprint === 'device-waiter');
+  check('the branch has one main device and the newcomer is a client', counter.kind === 'main' && waiterDev.kind === 'client', JSON.stringify([counter.kind, waiterDev.kind]));
 
   // a session that was opened before the device was known gets attached on its next request,
   // which is what an upgraded install does
@@ -110,6 +111,10 @@ try {
   // ---- a client device points at the main one, and says so plainly when it is off
   const loginB2 = await call(PORT_B, 'POST', '/api/login', { userId: 1, pin: '1234' }, { 'x-device-id': 'device-waiter', 'x-device-name': encodeURIComponent('جهاز الويتر') });
   await call(PORT_B, 'PATCH', '/api/settings', { device_role: 'client', main_server_url: `http://127.0.0.1:${PORT_A}` }, { 'x-token': loginB2.body.token, 'x-device-id': 'device-waiter' });
+  // the registry row follows the switch, so the two places can never disagree
+  const devsAfterClient = await call(PORT_B, 'GET', '/api/devices', null, { 'x-token': loginB2.body.token, 'x-device-id': 'device-waiter', 'x-device-name': encodeURIComponent('جهاز الويتر') });
+  const bRow = devsAfterClient.body.devices.find((d) => d.current);
+  check('switching to client updates the registry row', bRow && bRow.kind === 'client', JSON.stringify(bRow && bRow.kind));
   const modeUp = await call(PORT_B, 'GET', '/api/device-mode');
   check('a client device sees the main device up', modeUp.body.role === 'client' && modeUp.body.ping && modeUp.body.ping.ok === true, JSON.stringify(modeUp.body.ping));
 
@@ -126,6 +131,9 @@ try {
   // and the second device can take over as the main one instead of being stuck
   await call(PORT_B, 'PATCH', '/api/settings', { device_role: 'main', main_server_url: '' }, { 'x-token': loginB2.body.token, 'x-device-id': 'device-waiter' });
   check('a client can be switched back to main', (await call(PORT_B, 'GET', '/api/device-mode')).body.role === 'main');
+  const devsBackMain = await call(PORT_B, 'GET', '/api/devices', null, { 'x-token': loginB2.body.token, 'x-device-id': 'device-waiter', 'x-device-name': encodeURIComponent('جهاز الويتر') });
+  const bRow2 = devsBackMain.body.devices.find((d) => d.current);
+  check('switching back to main updates the row too', bRow2 && bRow2.kind === 'main', JSON.stringify(bRow2 && bRow2.kind));
 } finally {
   B.kill('SIGKILL');
   try { rmSync(dirA, { recursive: true, force: true }); rmSync(dirB, { recursive: true, force: true }); } catch { /* temp files */ }
