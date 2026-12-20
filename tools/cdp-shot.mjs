@@ -273,6 +273,21 @@ await evaluate(`(() => {
 })()`);
 await sleep(1800);
 await shot('49b-designer-edited'); made.push('49b-designer-edited');
+// drag the footer line above the invoice data, through the same handlers the mouse uses
+await evaluate(`(() => {
+  const host = document.querySelector('#rd-lines');
+  const rows = [...host.querySelectorAll('[data-line]')];
+  const from = rows.find((r) => r.dataset.line === 'footer');
+  const to = rows.find((r) => r.dataset.line === 'meta');
+  if (!from || !to) return false;
+  const dt = new DataTransfer();
+  from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+  to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+  return true;
+})()`);
+await sleep(1600);
+await shot('49c-designer-reordered'); made.push('49c-designer-reordered');
 await evaluate(`document.querySelector('[data-act="save"]').click(); 1`);
 await sleep(1400);
 
