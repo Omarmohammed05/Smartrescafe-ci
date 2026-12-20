@@ -231,6 +231,7 @@ function sidebarItems() {
     { href: '#/invoices', icon: ICON.search, label: 'بحث الفواتير', perm: 'reports' },
     { href: '#/purchases', icon: ICON.buy, label: 'المشتريات', perm: 'purchases' },
     { href: '#/customers', icon: ICON.staff, label: 'العملاء والولاء', perm: 'customers' },
+    { href: '#/callcenter', icon: ICON.clock, label: 'الكول سنتر', perm: 'customers' },
     { href: '#/reservations', icon: ICON.clock, label: 'الحجوزات', perm: 'reservations' },
     { href: '#/delivery', icon: ICON.cart, label: 'التوصيل', perm: 'delivery' },
     { href: '#/staff', icon: ICON.staff, label: 'الموظفين والورديات', perm: 'staff' },
@@ -521,6 +522,14 @@ const ENTITY = {
   item: { menu: itemMenu, load: async (id) => dbItem(id) },
   line: { menu: lineMenu, load: async (id) => (S.order ? S.order.items.find((x) => x.id === id) : null) },
   order: { menu: orderMenu, load: async (id) => (await api('/orders/' + id)).order },
+  call: { menu: (x) => [
+      { id: 'ordered', icon: ICON.orders, label: 'سجّلها كطلب', action: async () => { await api('/calls/' + x.id, { method: 'PATCH', body: { outcome: 'ordered' } }); toast('اتحدثت'); screenCallCentre(x.phone); } },
+      { id: 'noanswer', icon: ICON.clock, label: 'مردش', action: async () => { await api('/calls/' + x.id, { method: 'PATCH', body: { outcome: 'no_answer' } }); toast('اتحدثت'); screenCallCentre(x.phone); } },
+      { id: 'note', icon: ICON.settings, label: 'إضافة ملاحظة', action: () => formModal({
+          title: 'ملاحظة على المكالمة', fields: [{ key: 'notes', label: 'الملاحظة', type: 'textarea' }], values: { notes: x.notes || '' },
+          onSubmit: async (v) => { await api('/calls/' + x.id, { method: 'PATCH', body: { notes: v.notes } }); toast('اتحفظت'); screenCallCentre(x.phone); } }) },
+      { id: 'open', icon: ICON.cashier, label: 'افتح الطلب', disabled: !x.order_id, action: () => go('#/order/' + x.order_id) },
+    ], load: async (id) => (await api('/calls')).calls.find((y) => y.id === id) },
   invoice: { menu: (inv) => [
       { id: 'view', icon: ICON.reports, label: 'عرض الفاتورة', action: () => openInvoice(inv.id) },
       { id: 'print', icon: ICON.printer, label: 'طباعة', action: () => api('/orders/' + inv.id + '/print', { method: 'POST' }).then((r) => toastPrint(r)) },
@@ -2255,6 +2264,91 @@ function toastPrint(r, prefix) {
   toast(`${prefix ? prefix + ' — ' : ''}الطباعة فشلت: ${r.error}`, true);
 }
 
+// ------------------------------------------------------------------ call centre
+// Who is on the line: look the number up, see what they ordered before, start the order
+// in one click, and keep a log of every call so nothing gets lost between shifts.
+const CALL_OUTCOME = { ordered: 'طلب', no_answer: 'مردش', info: 'استفسار', cancelled: 'ألغى', complaint: 'شكوى' };
+
+async function screenCallCentre(phone, found) {
+  const [log, customers] = await Promise.all([api('/calls'), api('/customers')]);
+  let data = found || null;
+  if (!data && phone) data = await api('/callcenter/lookup?phone=' + encodeURIComponent(phone)).catch(() => null);
+  const c = data && data.customer;
+  const today = new Date().toISOString().slice(0, 10);
+  const todayCalls = log.calls.filter((x) => String(x.at || '').startsWith(today));
+  const ordersFromCalls = todayCalls.filter((x) => x.outcome === 'ordered').length;
+  const html = `<div class="strip">
+    <span class="stat">مكالمات النهاردة <b>${todayCalls.length}</b></span>
+    <span class="stat">طلبات من المكالمات <b>${ordersFromCalls}</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="refresh">تحديث</button>
+  </div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>اللي بيتصل</h3><div style="padding:12px">
+      <div style="display:flex;gap:8px;align-items:end">
+        <div class="form-row" style="margin:0;flex:1"><label>رقم التليفون</label>
+          <input id="cc-phone" dir="ltr" value="${esc(phone || '')}" placeholder="0100 000 0000" inputmode="tel"></div>
+        <button class="btn lime" data-act="lookup">${ICON.search} دور</button>
+      </div>
+      ${data && !c ? `<div class="note" style="margin-top:10px">الرقم ده مش مسجل. اعمله عميل جديد الأول.</div>
+        <button class="btn ghost" data-act="new-customer" style="margin-top:8px">${ICON.plus} عميل جديد بالرقم ده</button>` : ''}
+      ${c ? `<div style="margin-top:12px">
+        <div class="kv"><span>الاسم</span><b>${esc(c.name || 'بدون اسم')}</b></div>
+        <div class="kv"><span>التليفون</span><b class="ltr">${esc(c.phone || '—')}</b></div>
+        <div class="kv"><span>العنوان</span><b>${esc(c.address || '—')}</b></div>
+        <div class="kv"><span>النقاط</span><b>${c.points || 0}</b></div>
+        <div class="kv"><span>طلبات قبل كده</span><b>${data.stats.orders} · ${money(data.stats.spent)}</b></div>
+        <div class="kv"><span>آخر طلب</span><b>${esc((data.stats.last || '—').slice(0, 16))}</b></div>
+        <div style="display:flex;gap:6px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn green" data-act="order-delivery">${ICON.cart} طلب توصيل</button>
+          <button class="btn green" data-act="order-takeaway">${ICON.orders} تيك اواي</button>
+          <button class="btn ghost" data-act="call-ordered">تسجيل مكالمة</button>
+        </div>
+        ${data.orders.length ? `<div style="margin-top:12px"><p style="margin:0 0 4px;font-weight:700;font-size:12px">آخر طلباته</p>
+          ${data.orders.map((o) => `<div class="kv"><span>#${esc(o.number || o.id)} · ${esc((o.closed_at || o.created_at || '').slice(0, 16))}</span><b>${money(o.total)}</b></div>`).join('')}</div>` : ''}
+        ${data.calls.length ? `<p style="color:#6B7280;font-size:11.5px;margin-top:10px">آخر مكالمة: ${esc((data.calls[0].at || '').slice(0, 16))} · ${CALL_OUTCOME[data.calls[0].outcome] || data.calls[0].outcome}</p>` : ''}
+      </div>` : ''}
+    </div></div>
+    <div class="panel"><h3>سجل المكالمات</h3>
+      <div style="padding:8px 0">${log.calls.length ? log.calls.slice(0, 40).map((x) => `<div class="kv" data-entity="call:${x.id}" style="align-items:flex-start">
+        <span><b>${esc(x.name || x.phone || '—')}</b> <span class="ltr" style="color:#6B7280;font-size:11px">${esc(x.phone || '')}</span>
+          <span style="display:block;color:#6B7280;font-size:11px">${esc((x.at || '').slice(0, 16))}${x.notes ? ' · ' + esc(x.notes) : ''}</span></span>
+        <b style="color:${x.outcome === 'ordered' ? '#2E9E5B' : x.outcome === 'complaint' ? '#D8232B' : '#3A4051'}">${CALL_OUTCOME[x.outcome] || x.outcome}</b></div>`).join('') : '<div class="empty">مفيش مكالمات لسه</div>'}</div>
+      <div style="padding:10px;border-top:1px solid #EDEFF4">
+        <p style="margin:0 0 6px;font-weight:700;font-size:12px">مكالمة على الرقم المكتوب فوق</p>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${Object.entries(CALL_OUTCOME).map(([k, l]) => `<button class="btn ghost" data-log="${k}">${l}</button>`).join('')}
+        </div>
+      </div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/callcenter');
+  const lookup = () => screenCallCentre($('#cc-phone').value.trim());
+  document.querySelector('[data-act="lookup"]').onclick = lookup;
+  $('#cc-phone').onkeydown = (e) => { if (e.key === 'Enter') lookup(); };
+  document.querySelector('[data-act="refresh"]').onclick = () => screenCallCentre(phone, data);
+  const logCall = async (outcome, extra) => {
+    await api('/calls', { method: 'POST', body: { phone: ($('#cc-phone').value || '').trim(), customer_id: c ? c.id : null, name: c ? c.name : null, outcome, ...(extra || {}) } });
+    toast('المكالمة اتسجلت: ' + (CALL_OUTCOME[outcome] || outcome));
+    screenCallCentre(($('#cc-phone').value || '').trim());
+  };
+  document.querySelectorAll('[data-log]').forEach((b) => b.onclick = () => logCall(b.dataset.log));
+  const nc = document.querySelector('[data-act="new-customer"]');
+  if (nc) nc.onclick = () => customerForm({ phone: ($('#cc-phone').value || '').trim() });
+  const startOrder = async (type) => {
+    const r = await api('/orders', { method: 'POST', body: { type, customerId: c.id, deliveryAddress: c.address || null } });
+    await api('/calls', { method: 'POST', body: { phone: c.phone, customer_id: c.id, name: c.name, outcome: 'ordered', order_id: r.order.id } });
+    S.order = r.order;
+    go('#/order/' + r.order.id);
+  };
+  const od = document.querySelector('[data-act="order-delivery"]');
+  if (od) od.onclick = () => startOrder('delivery');
+  const ot = document.querySelector('[data-act="order-takeaway"]');
+  if (ot) ot.onclick = () => startOrder('takeaway');
+  const co = document.querySelector('[data-act="call-ordered"]');
+  if (co) co.onclick = () => logCall('ordered');
+}
+
 // ------------------------------------------------------------------ invoice search
 function openInvoice(id) {
   window.open(`/api/receipt/${id}.html?width=80`, '_blank', 'width=460,height=760');
@@ -2344,6 +2438,7 @@ async function go(hash) {
     if (hash.startsWith('#/purchases')) return await screenPurchases();
     if (hash.startsWith('#/staff')) return await screenStaff();
     if (hash.startsWith('#/customers')) return await screenCustomers();
+    if (hash.startsWith('#/callcenter')) return await screenCallCentre();
     if (hash.startsWith('#/reservations')) return await screenReservations();
     if (hash.startsWith('#/delivery')) return await screenDelivery();
     if (hash.startsWith('#/roles')) return await screenRoles();

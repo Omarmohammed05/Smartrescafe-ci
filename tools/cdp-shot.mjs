@@ -239,6 +239,14 @@ await evaluate(`(() => { const b = [...document.querySelectorAll('[data-tab]')].
 await sleep(1500);
 await shot('45b-settings-sub'); made.push('45b-settings-sub');
 
+// call centre: look up a number that has history, then log a call from the screen
+await goto('#/callcenter', 1900);
+await evaluate(`(() => { const i = document.querySelector('#cc-phone'); if (i) i.value = '01223334445'; const b = document.querySelector('[data-act="lookup"]'); if (b) b.click(); return true; })()`);
+await sleep(1900);
+await evaluate(`(() => { const b = [...document.querySelectorAll('[data-log]')].find((x) => x.dataset.log === 'ordered'); if (b) b.click(); return true; })()`);
+await sleep(1700);
+await shot('48-callcenter'); made.push('48-callcenter');
+
 // invoice search: the whole list, then narrowed to one item name
 await goto('#/invoices', 1900);
 await shot('46-invoices'); made.push('46-invoices');

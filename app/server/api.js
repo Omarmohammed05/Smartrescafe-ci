@@ -29,6 +29,7 @@ function permFor(method, p) {
   if (p.startsWith('/api/customers')) return 'customers';
   if (p.startsWith('/api/dashboard')) return null;
   if (p.startsWith('/api/complaints')) return 'customers';
+  if (p.startsWith('/api/calls') || p.startsWith('/api/callcenter')) return 'customers';
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -1226,6 +1227,49 @@ function createServer(opts = {}) {
       }
 
       // ---------------------------------------------------------------- complaints
+      // Call centre: who is on the line, what they ordered before, and a log of the calls.
+      if (p === '/api/callcenter/lookup' && req.method === 'GET') {
+        const qs = new URL(req.url, 'http://localhost').searchParams;
+        const phone = (qs.get('phone') || '').trim();
+        if (!phone) return json(res, 400, { error: 'اكتب رقم التليفون' });
+        const customer = db.prepare('SELECT * FROM customers WHERE phone LIKE ? ORDER BY id DESC LIMIT 1').get('%' + phone + '%') || null;
+        const orders = customer ? db.prepare(`SELECT id,number,type,total,closed_at,created_at FROM orders
+          WHERE customer_id=? AND status='paid' ORDER BY id DESC LIMIT 5`).all(customer.id) : [];
+        const stats = customer
+          ? db.prepare("SELECT COUNT(*) orders, COALESCE(SUM(total),0) spent, MAX(closed_at) last FROM orders WHERE customer_id=? AND status='paid'").get(customer.id)
+          : { orders: 0, spent: 0, last: null };
+        const calls = db.prepare('SELECT * FROM calls WHERE phone LIKE ? ORDER BY id DESC LIMIT 5').all('%' + phone + '%');
+        return json(res, 200, { customer, orders, stats, calls });
+      }
+      if (p === '/api/calls') {
+        if (req.method === 'GET') {
+          const qs = new URL(req.url, 'http://localhost').searchParams;
+          const day = (qs.get('day') || '').trim();
+          const rows = day
+            ? db.prepare('SELECT * FROM calls WHERE at LIKE ? ORDER BY id DESC LIMIT 300').all(day + '%')
+            : db.prepare('SELECT * FROM calls ORDER BY id DESC LIMIT 200').all();
+          return json(res, 200, { calls: rows });
+        }
+        if (req.method === 'POST') {
+          const b = await readBody(req);
+          const id = db.prepare(`INSERT INTO calls(at,phone,customer_id,name,direction,outcome,order_id,notes,user_id)
+            VALUES(?,?,?,?,?,?,?,?,?)`).run(nowLocal(), b.phone || null, b.customer_id || null, b.name || null,
+            b.direction === 'out' ? 'out' : 'in', b.outcome || 'ordered', b.order_id || null, b.notes || null, user.id).lastInsertRowid;
+          audit(db, user.id, 'call_log', 'call', id, { outcome: b.outcome });
+          return json(res, 200, { call: db.prepare('SELECT * FROM calls WHERE id=?').get(id) });
+        }
+      }
+      if ((m = p.match(/^\/api\/calls\/(\d+)$/)) && req.method === 'PATCH') {
+        const b = await readBody(req);
+        const id = Number(m[1]);
+        const call = db.prepare('SELECT * FROM calls WHERE id=?').get(id);
+        if (!call) return json(res, 404, { error: 'المكالمة مش موجودة' });
+        const sets = []; const vals = [];
+        for (const f of ['outcome', 'notes', 'order_id', 'name', 'phone']) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
+        if (sets.length) db.prepare(`UPDATE calls SET ${sets.join(', ')} WHERE id=?`).run(...vals, id);
+        return json(res, 200, { call: db.prepare('SELECT * FROM calls WHERE id=?').get(id) });
+      }
+
       if (p === '/api/complaints') {
         if (req.method === 'GET') return json(res, 200, { complaints: db.prepare('SELECT * FROM complaints ORDER BY id DESC LIMIT 200').all() });
         if (req.method === 'POST') {

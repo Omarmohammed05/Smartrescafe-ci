@@ -183,3 +183,11 @@ CREATE TABLE IF NOT EXISTS complaints (
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','closed')),
   resolution TEXT, user_id INTEGER);
 CREATE INDEX IF NOT EXISTS complaints_status ON complaints(status, at);
+
+-- ---- call centre ---------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS calls (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, phone TEXT, customer_id INTEGER, name TEXT,
+  direction TEXT NOT NULL DEFAULT 'in' CHECK(direction IN ('in','out')),
+  outcome TEXT NOT NULL DEFAULT 'ordered' CHECK(outcome IN ('ordered','no_answer','info','cancelled','complaint')),
+  order_id INTEGER, notes TEXT, user_id INTEGER);
+CREATE INDEX IF NOT EXISTS calls_at ON calls(at);

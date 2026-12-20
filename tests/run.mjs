@@ -998,6 +998,28 @@ check('bidi: the tax number prints inside an LTR box', bidiHtml.includes('<span 
 check('bidi: dates keep their order too', /<span class="num">\d{4}-\d{2}-\d{2} \d{2}:\d{2}<\/span>/.test(bidiHtml), 'date not isolated');
 
 
+
+// ------------------------------------------------------------------ call centre
+const ccCust = await call('POST', '/api/customers', { name: 'سامي كول سنتر', phone: '0100 777 1234', address: '١٢ شارع الجيش' }, tok);
+const ccLook = await call('GET', '/api/callcenter/lookup?phone=' + encodeURIComponent('777 1234'), null, tok);
+eq('call centre: the number finds the customer', ccLook.body.customer.id, ccCust.body.customer.id);
+eq('call centre: an unknown number returns no customer', (await call('GET', '/api/callcenter/lookup?phone=000', null, tok)).body.customer, null);
+const ccCall = await call('POST', '/api/calls', { phone: ccCust.body.customer.phone, customer_id: ccCust.body.customer.id, name: 'سامي كول سنتر', outcome: 'ordered', notes: 'عايز يوصله ٨' }, tok);
+eq('call centre: the call is logged', ccCall.body.call.outcome, 'ordered');
+const ccOrder = await call('POST', '/api/orders', { type: 'delivery', customerId: ccCust.body.customer.id, deliveryAddress: '١٢ شارع الجيش' }, tok);
+eq('call centre: an order can be started for the caller', ccOrder.body.order.type, 'delivery');
+await call('PATCH', '/api/calls/' + ccCall.body.call.id, { order_id: ccOrder.body.order.id, outcome: 'ordered' }, tok);
+const ccList = await call('GET', '/api/calls', null, tok);
+const ccRow = ccList.body.calls.find((x) => x.id === ccCall.body.call.id);
+eq('call centre: the logged call points at its order', ccRow.order_id, ccOrder.body.order.id);
+const ccToday = await call('GET', '/api/calls?day=' + new Date().toISOString().slice(0, 10), null, tok);
+check('call centre: the day filter keeps today', ccToday.body.calls.some((x) => x.id === ccCall.body.call.id), 'today filter missed');
+// waiters carry the customers permission (they take phone orders), the kitchen does not
+const kitchenLogin = await call('POST', '/api/login', { userId: 5, pin: '5555' });
+const ccKitchen = await fetch(`${base}/api/calls`, { headers: { 'x-token': kitchenLogin.body.token } });
+eq('call centre: a role without the customers permission is refused', ccKitchen.status, 403);
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 
