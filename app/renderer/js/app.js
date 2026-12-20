@@ -198,6 +198,43 @@ function startClock() {
   tick(); setInterval(tick, 1000);
 }
 
+// ---- what the shop is told about while it works
+// A customer's order lands in the shop's own database through the menu page, so the screen
+// only has to say so. Polling is deliberately slow: the counter refreshes its own lists, and
+// this must never cost the shop anything it can feel.
+let notifySince = 0;
+let notifyTimer = null;
+function startNotifier() {
+  // the shell is rebuilt on every screen change, so the badge is put back if it went with it,
+  // and the poller itself starts once
+  if (!document.getElementById('notif-badge')) {
+    const bar = document.querySelector('.statusbar') || document.querySelector('.topbar') || document.body;
+    const bell = document.createElement('span');
+    bell.className = 'notif-bell';
+    bell.title = 'تنبيهات';
+    bell.textContent = '🔔';
+    const b = document.createElement('b');
+    b.id = 'notif-badge';
+    b.hidden = true;
+    bell.appendChild(b);
+    bar.appendChild(bell);
+  }
+  const bump = (n) => { const b = document.getElementById('notif-badge'); if (b) { b.textContent = n > 9 ? '9+' : String(n); b.hidden = !n; } };
+  const poll = async () => {
+    try {
+      const r = await api('/notify?since=' + notifySince);
+      notifySince = r.latest || notifySince;
+      bump(r.unseen || 0);
+      for (const n of (r.notifications || []).slice().reverse()) {
+        if (n.seen) continue;
+        toast(n.title + (n.body ? ' — ' + n.body : ''));
+      }
+    } catch { /* offline, or not signed in yet: next tick tries again */ }
+  };
+  poll();
+  if (!notifyTimer) notifyTimer = setInterval(poll, 8000);
+}
+
 // ------------------------------------------------------------------ login
 const ROLE_AR = { owner: 'صاحب المحل', manager: 'مدير', cashier: 'كاشير', waiter: 'ويتر', kitchen: 'مطبخ' };
 
@@ -339,6 +376,7 @@ function mountShell(html, active) {
   if (S.timer) { clearInterval(S.timer); S.timer = null; }
   $('#app').innerHTML = shell(html, active);
   startClock();
+  startNotifier();
   document.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => go(b.dataset.go));
   const lo = document.querySelector('[data-act="logout"]');
   if (lo) lo.onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} S.token = null; sessionStorage.removeItem('srcf_token'); screenLogin(); };

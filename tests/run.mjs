@@ -1260,6 +1260,55 @@ if (kitchenUser3) {
 }
 eq('tunnel: a local request is not gated', (await call('GET', '/api/boot', null, tok)).status, 200);
 
+
+// ------------------------------------------------------------------ the customer's own menu
+const onlineMod = require('../app/core/online.js');
+await call('PATCH', '/api/settings', { online_ordering: true }, tok);
+const menuToken = onlineMod.token(db);
+const menuRes = await fetch(base + '/api/menu/' + menuToken);
+eq('online: the menu answers with its token', menuRes.status, 200);
+const menuJson = await menuRes.json();
+check('online: the menu carries the shop items', Array.isArray(menuJson.items) && menuJson.items.length > 0, 'no items');
+check('online: the menu has categories', Array.isArray(menuJson.categories) && menuJson.categories.length > 0, 'no categories');
+const custPageRes = await fetch(base + '/m/' + menuToken);
+eq('online: the customer page opens with no login', custPageRes.status, 200);
+const custPageText = await custPageRes.text();
+check('online: the page is the menu, not the staff app', custPageText.includes('السلة') && !custPageText.includes('data-entity'), 'wrong page');
+eq('online: a wrong token is refused', (await fetch(base + '/api/menu/deadbeef')).status, 404);
+eq('online: a wrong token cannot order', (await fetch(base + '/api/menu/deadbeef/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lines: [{ itemId: 1, qty: 1 }] }) })).status, 404);
+
+const custFirst = menuJson.items[0];
+const postOrder = (body, t) => fetch(base + '/api/menu/' + (t || menuToken) + '/order', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const placedRes = await postOrder({ client_ref: 'test-ref-1', lines: [{ itemId: custFirst.id, qty: 2 }] });
+eq('online: an order comes back ok', placedRes.status, 200);
+const custPlaced = await placedRes.json();
+check('online: the order has a number and a total', Boolean(custPlaced.order && custPlaced.order.number) && custPlaced.order.total > 0, JSON.stringify(custPlaced.order));
+const placedFull = (await call('GET', '/api/orders/' + custPlaced.order.id, null, tok)).body.order;
+eq('online: the order is priced from the database', placedFull.items[0].unit_price, custFirst.price);
+eq('online: the order carries the quantity asked for', placedFull.items[0].qty, 2);
+check('online: the order is open and marked as an online order', placedFull.status === 'open' && Boolean(db.prepare('SELECT id FROM online_orders WHERE order_id=?').get(placedFull.id)), 'not marked');
+
+const custRepeat = await (await postOrder({ client_ref: 'test-ref-1', lines: [{ itemId: custFirst.id, qty: 2 }] })).json();
+eq('online: a double tap makes one order', custRepeat.order.id, custPlaced.order.id);
+eq('online: the repeat is flagged', custRepeat.repeat, true);
+
+const custTampered = await (await postOrder({ client_ref: 'test-ref-2', lines: [{ itemId: custFirst.id, qty: 1, price: 0.01, unit_price: 0.01 }] })).json();
+const tamperedFull = (await call('GET', '/api/orders/' + custTampered.order.id, null, tok)).body.order;
+eq('online: a price sent by the browser is ignored', tamperedFull.items[0].unit_price, custFirst.price);
+
+eq('online: an item that is not on the menu is refused', (await postOrder({ client_ref: 'test-ref-3', lines: [{ itemId: 999999, qty: 1 }] })).status, 400);
+eq('online: an empty order is refused', (await postOrder({ client_ref: 'test-ref-4', lines: [] })).status, 400);
+
+const custNotif = (await call('GET', '/api/notify', null, tok)).body;
+check('online: the shop is notified of the new order', custNotif.unseen >= 2 && custNotif.notifications.some((n) => n.kind === 'online_order'), JSON.stringify(custNotif.unseen));
+await call('POST', '/api/notify/seen', {}, tok);
+eq('online: marking seen clears the badge', (await call('GET', '/api/notify', null, tok)).body.unseen, 0);
+
+await call('PATCH', '/api/settings', { online_ordering: false }, tok);
+eq('online: switching it off closes the menu api', (await fetch(base + '/api/menu/' + menuToken)).status, 404);
+eq('online: switching it off closes the page', (await fetch(base + '/m/' + menuToken)).status, 404);
+await call('PATCH', '/api/settings', { online_ordering: true }, tok);
+
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });
 

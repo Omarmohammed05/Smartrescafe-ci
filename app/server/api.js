@@ -25,6 +25,7 @@ function permFor(method, p) {
   const write = !['GET', 'HEAD'].includes(method);
   if (p.startsWith('/api/license')) return 'license';
   if (p.startsWith('/api/backup')) return 'backup';
+  if (p.startsWith('/api/notify')) return null;
   if (p === '/api/settings') return write ? 'settings' : null;
   if (p.startsWith('/api/roles')) return 'staff';
   if (p.startsWith('/api/staff') || p.startsWith('/api/users')) return write ? 'staff' : null;
@@ -349,6 +350,32 @@ function createServer(opts = {}) {
     // ---- reaching the shop from outside: the tunnel link is public, the app is the lock.
     // This sits before the static files, so even the app's own page and its assets wait for
     // the device to pair; the pairing page and the pairing call are the only way in.
+    // ---- the customer's menu. Its own token stands in for the pairing code, and it can only
+    // read the menu and place an order: no staff route is reachable through it. It sits in
+    // front of the tunnel gate on purpose, because a customer scanning a QR code has no code.
+    const online = require('../core/online');
+    if (p.startsWith('/m/') || p.startsWith('/api/menu/')) {
+      const rest = p.startsWith('/m/') ? p.slice(3) : p.slice('/api/menu/'.length);
+      const tok = rest.split('/')[0];
+      const live = online.featureOn(db, 'online_ordering');
+      if (!live || !tok || tok !== online.token(db)) {
+        if (p.startsWith('/api/')) return json(res, 404, { error: 'المنيو الأونلاين مقفول' });
+        res.writeHead(404, { 'content-type': 'text/html; charset=utf-8' });
+        return res.end('<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><body style="font-family:system-ui;padding:48px 24px;text-align:center">المنيو ده مش متاح</body></html>');
+      }
+      if (p.startsWith('/api/menu/') && rest.endsWith('/order') && req.method === 'POST') {
+        const b = await readBody(req);
+        const out = online.submitOrder(db, b);
+        return json(res, out.status, out.body);
+      }
+      if (p.startsWith('/api/menu/') && req.method === 'GET') return json(res, 200, online.menuFor(db));
+      if (p.startsWith('/m/') && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(fs.readFileSync(path.join(__dirname, 'customer.html')));
+      }
+      return json(res, 404, { error: 'مش موجود' });
+    }
+
     const viaTunnel = Boolean(req.headers['cf-connecting-ip'] || req.headers['cf-ray']);
     // the pairing page answers on its own too, so it can be opened directly on a device
     if (p === '/pair' && req.method === 'GET') {
@@ -1038,6 +1065,16 @@ function createServer(opts = {}) {
         db.prepare("UPDATE shifts SET status='closed', closed_at=?, closing_cash=?, expected_cash=? WHERE id=?")
           .run(nowLocal(), Number(b.closingCash || 0), expected, shift.id);
         return json(res, 200, { shift: db.prepare('SELECT * FROM shifts WHERE id=?').get(shift.id), expected });
+      }
+
+      // ---- what the shop is told about while it works
+      if (p === '/api/notify' && req.method === 'GET') {
+        return json(res, 200, online.listNotifications(db, url.searchParams.get('since')));
+      }
+      if (p === '/api/notify/seen' && req.method === 'POST') {
+        const b = await readBody(req);
+        online.markSeen(db, b.ids);
+        return json(res, 200, { ok: true });
       }
 
       if (p === '/api/settings' && req.method === 'GET') {

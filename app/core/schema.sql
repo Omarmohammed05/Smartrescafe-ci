@@ -221,3 +221,20 @@ CREATE TABLE IF NOT EXISTS remote_devices (
   id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, name TEXT, ip TEXT,
   created_at TEXT NOT NULL, last_seen TEXT, active INTEGER NOT NULL DEFAULT 1);
 CREATE INDEX IF NOT EXISTS remote_devices_active ON remote_devices(active);
+
+
+-- Orders that came in from the customer's own phone. The order itself is a normal row in
+-- orders, so the counter, the kitchen and the reports need no special case; this table only
+-- remembers where it came from and stops a double tap from making two orders.
+CREATE TABLE IF NOT EXISTS online_orders (
+  id INTEGER PRIMARY KEY,
+  order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+  branch_id INTEGER, client_ref TEXT, phone TEXT, note TEXT,
+  created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS online_orders_ref ON online_orders(client_ref);
+
+-- What the shop is told about, in the app. A new online order raises one.
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT,
+  ref_id INTEGER, created_at TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS notifications_seen ON notifications(seen, id);

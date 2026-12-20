@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1a2b">
+<title>المنيو</title>
+<style>
+  :root { --navy:#0e1a2b; --navy2:#16263d; --gold:#e0b23c; --paper:#f5f7fb; --line:#dfe5ee;
+          --ink:#1b2430; --muted:#5d6b7c; --ok:#1f9d55; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",system-ui,sans-serif;
+         background:var(--paper); color:var(--ink); padding-bottom:96px; }
+  header { position:sticky; top:0; z-index:5; background:var(--navy); color:#fff;
+           padding:14px 16px 12px; border-bottom:3px solid var(--gold); }
+  header h1 { margin:0; font-size:19px; }
+  header p { margin:2px 0 0; font-size:13px; color:#c3cfdd; }
+  .tabs { display:flex; gap:8px; overflow-x:auto; padding:10px 12px; background:#fff;
+          border-bottom:1px solid var(--line); position:sticky; top:62px; z-index:4; }
+  .tabs button { flex:0 0 auto; border:1px solid var(--line); background:#fff; color:var(--muted);
+                 padding:7px 14px; border-radius:999px; font-size:14px; font-family:inherit; }
+  .tabs button.on { background:var(--navy); color:#fff; border-color:var(--navy); }
+  main { padding:12px; display:grid; gap:10px; }
+  .item { background:#fff; border:1px solid var(--line); border-radius:14px; padding:12px 14px;
+          display:flex; align-items:center; gap:12px; }
+  .item .txt { flex:1; min-width:0; }
+  .item .nm { font-size:16px; font-weight:600; }
+  .item .pr { font-size:14px; color:var(--muted); margin-top:2px; }
+  .item button { border:0; background:#fff6dc; color:#7a5b00; width:36px; height:36px;
+                 border-radius:11px; font-size:20px; line-height:1; }
+  .item .qty { min-width:26px; text-align:center; font-weight:700; }
+  .empty { text-align:center; color:var(--muted); padding:40px 20px; }
+  .cartbar { position:fixed; inset-inline:0; bottom:0; background:var(--navy); color:#fff;
+             padding:12px 14px calc(12px + env(safe-area-inset-bottom)); display:flex; gap:10px;
+             align-items:center; border-top:3px solid var(--gold); }
+  .cartbar .sum { flex:1; font-size:15px; }
+  .cartbar .sum small { display:block; color:#c3cfdd; font-size:12px; }
+  .cartbar button { background:#ffcc33; color:#231c00; border:0; border-radius:11px;
+                    padding:12px 20px; font-weight:700; font-size:16px; font-family:inherit; }
+  .cartbar button:disabled { background:#3b4b63; color:#8ea0b8; }
+  .sheet { position:fixed; inset:0; background:rgba(14,26,43,.55); display:none; z-index:20; }
+  .sheet.on { display:block; }
+  .sheet .box { position:absolute; inset-inline:0; bottom:0; background:#fff; border-radius:18px 18px 0 0;
+                padding:16px 16px calc(16px + env(safe-area-inset-bottom)); max-height:88vh; overflow:auto; }
+  .sheet h2 { margin:0 0 10px; font-size:18px; }
+  .sheet label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
+  .sheet input, .sheet textarea { width:100%; border:1px solid var(--line); border-radius:10px;
+                padding:11px 12px; font-family:inherit; font-size:15px; }
+  .sheet .row { display:flex; gap:8px; margin-top:14px; }
+  .sheet .row button { flex:1; border:0; border-radius:11px; padding:13px; font-size:16px; font-family:inherit; font-weight:700; }
+  .sheet .go { background:var(--ok); color:#fff; }
+  .sheet .cancel { background:#eef1f6; color:var(--muted); }
+  .lines { margin:6px 0 0; padding:0; list-style:none; font-size:14px; color:var(--muted); }
+  .lines li { display:flex; justify-content:space-between; padding:4px 0; border-bottom:1px dashed var(--line); }
+  .done { text-align:center; padding:56px 24px; }
+  .done .tick { font-size:52px; }
+  .done h2 { margin:8px 0 6px; }
+  .done p { color:var(--muted); }
+  .err { background:#fdecec; color:#a01b1b; border:1px solid #f5c2c2; padding:10px 12px;
+         border-radius:10px; font-size:14px; margin:10px 12px; display:none; }
+  .err.on { display:block; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1 id="shop">المنيو</h1>
+  <p>اختار الأصناف، وأكد الطلب — هيوصل المحل على طول.</p>
+</header>
+
+<div class="tabs" id="tabs"></div>
+<div class="err" id="err"></div>
+<main id="list"><div class="empty">بنحمّل المنيو…</div></main>
+
+<div class="cartbar">
+  <div class="sum" id="sum">السلة فاضية<small>اختار صنف تبدأ</small></div>
+  <button id="go" disabled>الطلب</button>
+</div>
+
+<div class="sheet" id="sheet">
+  <div class="box">
+    <h2>مراجعة الطلب</h2>
+    <ul class="lines" id="lines"></ul>
+    <label for="note">ملاحظات على الطلب</label>
+    <textarea id="note" rows="2" placeholder="مثلاً: من غير سكر"></textarea>
+    <label for="phone">رقم الموبايل (لو عايز نتصل بيك)</label>
+    <input id="phone" type="tel" inputmode="tel" placeholder="01xxxxxxxxx">
+    <div class="row">
+      <button class="cancel" id="cancel">رجوع</button>
+      <button class="go" id="send">أكد الطلب</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const token = (location.pathname.match(/^\/m\/([^/]+)/) || [])[1] || '';
+  const api = '/api/menu/' + token;
+  const cart = new Map();      // itemId -> qty
+  let menu = { items: [], categories: [], currency: '' };
+  let cat = null;
+  const clientRef = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  const $ = (id) => document.getElementById(id);
+  const money = (n) => (Math.round(n * 100) / 100).toFixed(2) + ' ' + (menu.currency || '');
+
+  function fail(msg) { const e = $('err'); e.textContent = msg; e.classList.add('on'); }
+
+  function render() {
+    const tabs = $('tabs');
+    tabs.innerHTML = '';
+    const all = [{ id: null, name: 'الكل' }].concat(menu.categories);
+    for (const c of all) {
+      const b = document.createElement('button');
+      b.textContent = c.name;
+      if ((cat === null && c.id === null) || cat === c.id) b.className = 'on';
+      b.onclick = () => { cat = c.id; render(); };
+      tabs.appendChild(b);
+    }
+    const list = $('list');
+    const items = menu.items.filter((i) => cat === null || i.category_id === cat);
+    list.innerHTML = '';
+    if (!items.length) { list.innerHTML = '<div class="empty">مفيش أصناف في القسم ده</div>'; return; }
+    for (const it of items) {
+      const row = document.createElement('div');
+      row.className = 'item';
+      const qty = cart.get(it.id) || 0;
+      row.innerHTML = '<div class="txt"><div class="nm"></div><div class="pr"></div></div>' +
+        '<button class="minus" aria-label="تقليل">−</button><div class="qty">' + qty + '</div>' +
+        '<button class="plus" aria-label="زيادة">+</button>';
+      row.querySelector('.nm').textContent = it.name;
+      row.querySelector('.pr').textContent = money(it.price);
+      row.querySelector('.plus').onclick = () => { cart.set(it.id, qty + 1); render(); };
+      row.querySelector('.minus').onclick = () => { if (qty <= 1) cart.delete(it.id); else cart.set(it.id, qty - 1); render(); };
+      list.appendChild(row);
+    }
+    updateBar();
+  }
+
+  function lines() {
+    const out = [];
+    for (const [id, qty] of cart) {
+      const it = menu.items.find((x) => x.id === id);
+      if (it) out.push({ item: it, qty, total: it.price * qty });
+    }
+    return out;
+  }
+
+  function updateBar() {
+    const ls = lines();
+    const total = ls.reduce((s, l) => s + l.total, 0);
+    const count = ls.reduce((s, l) => s + l.qty, 0);
+    $('sum').innerHTML = count ? money(total) + '<small>' + count + ' صنف في السلة</small>'
+                               : 'السلة فاضية<small>اختار صنف تبدأ</small>';
+    $('go').disabled = !count;
+  }
+
+  function openSheet() {
+    const ls = lines();
+    $('lines').innerHTML = ls.map((l) =>
+      '<li><span>' + l.item.name + ' × ' + l.qty + '</span><span>' + money(l.total) + '</span></li>').join('') +
+      '<li style="font-weight:700;color:#1b2430;border:0"><span>الإجمالي</span><span>' +
+      money(ls.reduce((s, l) => s + l.total, 0)) + '</span></li>';
+    $('sheet').classList.add('on');
+  }
+
+  async function send() {
+    const btn = $('send');
+    btn.disabled = true;
+    try {
+      const r = await fetch(api + '/order', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          client_ref: clientRef,
+          note: $('note').value.trim(),
+          phone: $('phone').value.trim(),
+          type: 'pickup',
+          lines: lines().map((l) => ({ itemId: l.item.id, qty: l.qty })),
+        }),
+      });
+      const out = await r.json();
+      if (!r.ok) throw new Error(out.error || 'الطلب مامشيش');
+      const refused = (out.refused || []).map((x) => x.reason).join('، ');
+      document.body.innerHTML = '<div class="done"><div class="tick">✅</div>' +
+        '<h2>طلبك وصل المحل</h2><p>رقم الطلب ' + (out.order ? out.order.number : '') +
+        (out.order ? '<br>' + money(out.order.total) : '') +
+        (refused ? '<br><br>الأصناف دي كانت خلصت: ' + refused : '') + '</p></div>';
+    } catch (e) {
+      fail(e.message);
+      btn.disabled = false;
+    }
+  }
+
+  $('go').onclick = openSheet;
+  $('cancel').onclick = () => $('sheet').classList.remove('on');
+  $('send').onclick = send;
+
+  fetch(api).then((r) => r.json()).then((m) => {
+    if (m.error) return fail(m.error);
+    menu = m;
+    $('shop').textContent = m.shop || 'المنيو';
+    render();
+  }).catch(() => fail('مش قادر أحمّل المنيو — جرّب تحدّث الصفحة'));
+})();
+</script>
+</body>
+</html>
