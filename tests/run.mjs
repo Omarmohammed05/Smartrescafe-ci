@@ -736,7 +736,8 @@ const keyFiles = [];
 for (const dir of ['app', 'relay']) {
   const walk = (d) => {
     for (const e of fs.readdirSync(path.join(import.meta.dirname, '..', d), { withFileTypes: true })) {
-      const rel = path.join(d, e.name);
+      // forward slashes so the comparison below is the same on Windows, macOS and Linux
+      const rel = path.join(d, e.name).split(path.sep).join('/');
       if (e.isDirectory()) walk(rel);
       else if (/\.(js|mjs|json|pem|html|sql|md)$/.test(e.name) && fs.readFileSync(path.join(import.meta.dirname, '..', rel), 'utf8').includes('BEGIN PUBLIC KEY')) keyFiles.push(rel);
     }
