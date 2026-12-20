@@ -1020,6 +1020,65 @@ const ccKitchen = await fetch(`${base}/api/calls`, { headers: { 'x-token': kitch
 eq('call centre: a role without the customers permission is refused', ccKitchen.status, 403);
 
 
+
+// ------------------------------------------------------------------ receipt designer
+const designCore = require('../app/core/receipt-design.js');
+const rdGet = await call('GET', '/api/receipt-design', null, tok);
+eq('designer: the default design has every line', rdGet.body.design.lines.length, 10);
+eq('designer: the default shows the shop name first', rdGet.body.design.lines[1].id, 'shop_name');
+check('designer: labels come back in Arabic', rdGet.body.labels.lines.meta === 'بيانات الفاتورة');
+const rdBare = { lines: rdGet.body.design.lines.map((l) => ({ ...l, show: l.id !== 'phone' && l.id !== 'tax' })), fields: { ...rdGet.body.design.fields, cashier: false } };
+const rdSaved = await call('PUT', '/api/receipt-design', { design: rdBare }, tok);
+eq('designer: hiding a line is stored', rdSaved.body.design.lines.find((l) => l.id === 'phone').show, false);
+const rdHtml = await (await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`)).text();
+check('designer: a hidden phone leaves the receipt', !rdHtml.includes('0100 555 7788'), 'phone still printed');
+check('designer: a hidden meta field leaves the receipt', !rdHtml.includes('كاشير'), 'cashier still printed');
+const rdShopName = (await call('GET', '/api/settings', null, tok)).body.settings.restaurant_name;
+check('designer: the rest of the receipt is still there', rdHtml.includes(rdShopName) && rdHtml.includes('الإجمالي'), 'receipt lost content');
+// reordering really moves the block
+const rdMoved = { ...rdSaved.body.design, lines: [...rdSaved.body.design.lines.filter((l) => l.id !== 'shop_name'), rdSaved.body.design.lines.find((l) => l.id === 'shop_name')] };
+await call('PUT', '/api/receipt-design', { design: rdMoved }, tok);
+const rdHtml2 = await (await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`)).text();
+check('designer: the shop name can print after the totals', rdHtml2.indexOf('الإجمالي') < rdHtml2.indexOf(rdShopName), 'order not applied');
+// alignment and size reach the markup
+const rdStyled = { ...rdMoved, lines: rdMoved.lines.map((l) => (l.id === 'shop_name' ? { ...l, align: 'end', size: 'xl' } : l)) };
+await call('PUT', '/api/receipt-design', { design: rdStyled }, tok);
+const rdHtml3 = await (await fetch(`${base}/api/receipt/${oid}.html?width=80&t=${tok}`)).text();
+check('designer: alignment and size reach the receipt', /<h1 style="text-align:end;font-size:\d+px">/.test(rdHtml3), 'style missing');
+// the plain-text path follows the same design
+const rdText = receipt.toText(receipt.buildReceiptModel(db, oid), 48, rdStyled);
+check('designer: the text path drops the hidden phone too', !rdText.some((l) => l.includes('0100 555 7788')), 'phone in text');
+check('designer: the text path follows the order', rdText.findIndex((l) => l.includes(rdShopName)) > rdText.findIndex((l) => l.includes('الإجمالي')), 'text order wrong');
+const rdPreview = await call('POST', '/api/receipt-design/preview', { design: rdStyled }, tok);
+check('designer: the preview returns receipt html', rdPreview.body.html.includes('<!doctype html>'), 'no preview');
+// a broken design is repaired instead of breaking the print
+const rdBroken = designCore.normalize({ lines: [{ id: 'nope', show: true }, { id: 'shop_name', align: 'diagonal', size: 'huge' }] });
+eq('designer: unknown lines are dropped', rdBroken.lines.some((l) => l.id === 'nope'), false);
+eq('designer: a bad alignment falls back', rdBroken.lines.find((l) => l.id === 'shop_name').align, 'center');
+eq('designer: a bad size falls back', rdBroken.lines.find((l) => l.id === 'shop_name').size, 'l');
+await call('PUT', '/api/receipt-design', { design: designCore.defaultDesign() }, tok);
+eq('designer: the default can be restored', (await call('GET', '/api/receipt-design', null, tok)).body.design.lines.find((l) => l.id === 'phone').show, true);
+
+
+
+// ------------------------------------------------------------------ the design reaches both printer paths
+const printSvc = require('../app/core/print/service.js');
+const cpPrinter = { width_mm: 80, code_page: 22, arabic_mode: 'codepage' };
+const designNoPhone = { ...designCore.defaultDesign(), lines: designCore.defaultDesign().lines.map((l) => (l.id === 'phone' ? { ...l, show: false } : l)) };
+const cpBytes = printSvc.buildCodepageBytes(receipt.buildReceiptModel(db, oid), cpPrinter, designNoPhone).toString('latin1');
+check('designer: the code-page printer drops the hidden phone', !cpBytes.includes('0100 555 7788'), 'phone still in bytes');
+const cpFull = printSvc.buildCodepageBytes(receipt.buildReceiptModel(db, oid), cpPrinter, designCore.defaultDesign()).toString('latin1');
+check('designer: the code-page printer prints the phone when it is shown', cpFull.includes('0100 555 7788'), 'phone missing from bytes');
+// the shop name at the largest size is printed with the ESC/POS double multiplier
+const designBigName = { ...designCore.defaultDesign(), lines: designCore.defaultDesign().lines.map((l) => (l.id === 'shop_name' ? { ...l, size: 'xl', align: 'end' } : l)) };
+const cpBig = printSvc.buildCodepageBytes(receipt.buildReceiptModel(db, oid), cpPrinter, designBigName).toString('latin1');
+check('designer: a big line reaches the printer as a size command', cpBig.includes('\x1d!\x11') || cpBig.includes('\x1b!\x11'), 'no size command');
+// the raster path renders the designed html, so the same hiding applies
+let rasterHtml = '';
+await printSvc.buildRasterBytes(receipt.buildReceiptModel(db, oid), { width_mm: 80 }, async (html) => { rasterHtml = html; return Buffer.from([0]); }, designNoPhone).catch(() => null);
+check('designer: the raster path renders the design', rasterHtml.includes('<!doctype html>') && !rasterHtml.includes('0100 555 7788'), 'raster html ignored the design');
+
+
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) { console.log('\nFAILURES:'); for (const f of failures) console.log(' - ' + f); }
 

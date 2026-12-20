@@ -8,6 +8,7 @@ const license = require('../core/license');
 const relay = require('../core/relay');
 const itemImport = require('../core/import');
 const receipt = require('../core/receipt');
+const receiptDesign = require('../core/receipt-design');
 const printService = require('../core/print/service');
 
 const VERSION = require('../../package.json').version;
@@ -30,6 +31,7 @@ function permFor(method, p) {
   if (p.startsWith('/api/dashboard')) return null;
   if (p.startsWith('/api/complaints')) return 'customers';
   if (p.startsWith('/api/calls') || p.startsWith('/api/callcenter')) return 'customers';
+  if (p.startsWith('/api/receipt-design')) return 'settings';
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
   if (p.startsWith('/api/reservations')) return 'reservations';
@@ -605,11 +607,55 @@ function createServer(opts = {}) {
         return json(res, 200, { ok: true });
       }
 
+      // Receipt designer: the stored layout, a live 80mm preview of it, and a reset.
+      if (p === '/api/receipt-design' && req.method === 'GET') {
+        return json(res, 200, {
+          design: receiptDesign.getDesign(db),
+          labels: { lines: receiptDesign.LINE_LABELS, fields: receiptDesign.FIELD_LABELS },
+          defaults: receiptDesign.defaultDesign(),
+          sizes: receiptDesign.SIZES, aligns: receiptDesign.ALIGNS,
+        });
+      }
+      if (p === '/api/receipt-design' && (req.method === 'PUT' || req.method === 'POST')) {
+        const b = await readBody(req);
+        const clean = receiptDesign.saveDesign(db, b.design || b);
+        audit(db, user.id, 'receipt_design', 'settings', null, { lines: clean.lines.length });
+        return json(res, 200, { design: clean });
+      }
+      if (p === '/api/receipt-design/preview' && req.method === 'POST') {
+        const b = await readBody(req).catch(() => ({}));
+        const design = receiptDesign.normalize(b.design || receiptDesign.getDesign(db));
+        let orderId = Number(b.orderId) || 0;
+        if (!orderId) {
+          const last = db.prepare("SELECT id FROM orders WHERE status='paid' ORDER BY id DESC LIMIT 1").get()
+            || db.prepare('SELECT id FROM orders ORDER BY id DESC LIMIT 1').get();
+          orderId = last ? last.id : 0;
+        }
+        let model;
+        if (orderId) {
+          model = receipt.buildReceiptModel(db, orderId);
+        } else {
+          model = {
+            kind: 'receipt',
+            shop: { name: getSetting(db, 'restaurant_name', 'Smart ResCafe'), address: getSetting(db, 'restaurant_address', ''),
+              phone: getSetting(db, 'restaurant_phone', ''), taxNumber: getSetting(db, 'tax_number', ''),
+              footer: getSetting(db, 'receipt_footer', ''), showLogo: true, logo: getSetting(db, 'logo_data', '') },
+            meta: [{ key: 'number', label: 'فاتورة', value: '#1001' }, { key: 'date', label: 'التاريخ', value: nowLocal().slice(0, 16) },
+              { key: 'type', label: 'النوع', value: 'صالة' }, { key: 'cashier', label: 'كاشير', value: user.name }],
+            items: [{ qty: 1, name: 'كوباية شاي', modifiers: [], unit: '15.00', total: '15.00', notes: '' }],
+            totals: [{ label: 'إجمالي الأصناف', value: '15.00' }, { label: 'الإجمالي', value: '15.00', bold: true, big: true }],
+            currency: 'ج.م', uuid: '',
+          };
+        }
+        return json(res, 200, { html: receipt.toHtml(model, { widthMm: 80, design }), orderId });
+      }
+
       if ((m = p.match(/^\/api\/receipt\/(\d+)\.html$/)) && req.method === 'GET') {
         const width = Number(url.searchParams.get('width') || 80);
         const model = receipt.buildReceiptModel(db, Number(m[1]));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        return res.end(receipt.toHtml(model, { widthMm: width }).replace('</head>', '<link rel="stylesheet" href="/fonts/cairo.css"></head>'));
+        return res.end(receipt.toHtml(model, { widthMm: width, design: receiptDesign.getDesign(db) })
+          .replace('</head>', '<link rel="stylesheet" href="/fonts/cairo.css"></head>'));
       }
 
       if (p === '/api/printers' && req.method === 'GET') {

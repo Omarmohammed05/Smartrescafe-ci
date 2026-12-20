@@ -238,6 +238,7 @@ function sidebarItems() {
     { href: '#/roles', icon: ICON.lock, label: 'الصلاحيات', perm: 'staff' },
     { href: '#/settings', icon: ICON.settings, label: 'الإعدادات', perm: 'settings' },
     { href: '#/printers', icon: ICON.printer, label: 'الطابعات', perm: 'settings' },
+    { href: '#/receipt-designer', icon: ICON.reports, label: 'تصميم الفاتورة', perm: 'settings' },
     { href: '#/license', icon: ICON.license, label: 'الترخيص', perm: 'license' },
   ];
   // the sidebar only offers what the role can actually open; the API refuses the rest anyway
@@ -2264,6 +2265,107 @@ function toastPrint(r, prefix) {
   toast(`${prefix ? prefix + ' — ' : ''}الطباعة فشلت: ${r.error}`, true);
 }
 
+// ------------------------------------------------------------------ receipt designer
+// The receipt lines are arranged here: drag to reorder, hide what the shop doesn't want,
+// align and size each line, and watch an 80mm preview update before saving.
+const ALIGN_AR = { start: 'يمين', center: 'وسط', end: 'شمال' };
+const SIZE_AR = { s: 'صغير', m: 'عادي', l: 'كبير', xl: 'كبير جداً' };
+
+async function screenReceiptDesigner() {
+  const meta = await api('/receipt-design');
+  let design = meta.design;
+  const labels = meta.labels;
+  const html = `<div class="strip">
+    <span class="stat">تصميم الفاتورة <b>80 مم</b></span>
+    <div class="spacer"></div>
+    <button class="btn ghost" data-act="reset">رجوع للافتراضي</button>
+    <button class="btn ghost" data-act="real">فاتورة حقيقية</button>
+    <button class="btn lime" data-act="save">حفظ التصميم</button>
+  </div>
+  <div class="page"><div class="grid2">
+    <div class="panel"><h3>ترتيب السطور</h3>
+      <div id="rd-lines" style="padding:8px 0"></div>
+      <p style="color:#6B7280;font-size:11.5px;padding:0 12px 12px">اسحب السطر من المقبض على اليمين لترتيبه. العين تخفي السطر من الفاتورة، والأزرار تظبط المحاذاة وحجم الخط.</p>
+    </div>
+    <div class="panel"><h3>معاينة 80 مم</h3>
+      <div style="padding:12px;display:flex;justify-content:center;background:#EEF0F5">
+        <iframe id="rd-preview" style="width:302px;height:620px;border:1px solid #D9DCE6;background:#fff;border-radius:6px"></iframe>
+      </div>
+    </div>
+  </div></div>`;
+  mountShell(html, '#/receipt-designer');
+
+  const preview = async () => {
+    const r = await api('/receipt-design/preview', { method: 'POST', body: { design } });
+    const f = $('#rd-preview');
+    if (f) f.srcdoc = r.html;
+  };
+
+  const render = () => {
+    const host = $('#rd-lines');
+    host.innerHTML = design.lines.map((l, i) => `<div class="kv" draggable="true" data-line="${l.id}" data-idx="${i}"
+        style="gap:8px;padding:7px 12px;border-bottom:1px solid #EDEFF4;background:${l.show ? '#fff' : '#F7F8FB'};cursor:grab">
+      <span style="color:#9AA0AE;font-weight:800">⋮⋮</span>
+      <b style="flex:1;${l.show ? '' : 'opacity:.45'}">${esc(labels.lines[l.id] || l.id)}</b>
+      ${l.id === 'meta' ? `<span style="color:#6B7280;font-size:11px">${Object.keys(design.fields).filter((k) => design.fields[k]).length} حقول</span>` : ''}
+      <button class="btn ghost" data-align="${l.id}" style="padding:2px 8px;font-size:11px" title="المحاذاة">${ALIGN_AR[l.align] || l.align}</button>
+      <select data-size="${l.id}" style="padding:2px 4px;font-size:11px;border:1px solid #D9DCE6;border-radius:5px">
+        ${Object.keys(SIZE_AR).map((k) => `<option value="${k}" ${l.size === k ? 'selected' : ''}>${SIZE_AR[k]}</option>`).join('')}
+      </select>
+      <button class="btn ${l.show ? 'green' : 'ghost'}" data-show="${l.id}" style="padding:2px 8px;font-size:11px">${l.show ? 'ظاهر' : 'مخفي'}</button>
+    </div>${l.id === 'meta' ? `<div style="padding:6px 12px 8px;display:flex;flex-wrap:wrap;gap:4px;background:#FAFBFD">
+      ${Object.keys(labels.fields).map((k) => `<label style="display:inline-flex;gap:5px;align-items:center;background:#fff;border:1px solid #D9DCE6;border-radius:14px;padding:3px 9px;font-size:11.5px">
+        <input type="checkbox" data-field="${k}" ${design.fields[k] ? 'checked' : ''} style="width:auto"> ${esc(labels.fields[k])}</label>`).join('')}
+    </div>` : ''}`).join('');
+    host.querySelectorAll('[data-show]').forEach((b) => b.onclick = () => {
+      const l = design.lines.find((x) => x.id === b.dataset.show); l.show = !l.show; render(); preview();
+    });
+    host.querySelectorAll('[data-align]').forEach((b) => b.onclick = () => {
+      const l = design.lines.find((x) => x.id === b.dataset.align);
+      l.align = l.align === 'start' ? 'center' : l.align === 'center' ? 'end' : 'start';
+      render(); preview();
+    });
+    host.querySelectorAll('[data-size]').forEach((sel) => sel.onchange = () => {
+      design.lines.find((x) => x.id === sel.dataset.size).size = sel.value; render(); preview();
+    });
+    host.querySelectorAll('[data-field]').forEach((c) => c.onchange = () => {
+      design.fields[c.dataset.field] = c.checked; preview();
+    });
+    // drag to reorder: the row under the cursor tells us where to drop
+    let dragId = null;
+    host.querySelectorAll('[data-line]').forEach((row) => {
+      row.ondragstart = (e) => { dragId = row.dataset.line; e.dataTransfer.effectAllowed = 'move'; };
+      row.ondragover = (e) => { e.preventDefault(); row.style.borderTop = '2px solid #F2C230'; };
+      row.ondragleave = () => { row.style.borderTop = ''; };
+      row.ondrop = (e) => {
+        e.preventDefault(); row.style.borderTop = '';
+        if (!dragId || dragId === row.dataset.line) return;
+        const from = design.lines.findIndex((x) => x.id === dragId);
+        const to = design.lines.findIndex((x) => x.id === row.dataset.line);
+        const [moved] = design.lines.splice(from, 1);
+        design.lines.splice(to, 0, moved);
+        dragId = null;
+        render(); preview();
+      };
+    });
+  };
+
+  render();
+  await preview();
+  document.querySelector('[data-act="save"]').onclick = async () => {
+    const r = await api('/receipt-design', { method: 'PUT', body: { design } });
+    design = r.design;
+    toast('تصميم الفاتورة اتحفظ');
+    render();
+  };
+  document.querySelector('[data-act="reset"]').onclick = () => { design = meta.defaults; render(); preview(); };
+  document.querySelector('[data-act="real"]').onclick = async () => {
+    const r = await api('/receipt-design/preview', { method: 'POST', body: { design } });
+    if (r.orderId) window.open(`/api/receipt/${r.orderId}.html?width=80`, '_blank', 'width=460,height=760');
+    else toast('مفيش فواتير لسه', true);
+  };
+}
+
 // ------------------------------------------------------------------ call centre
 // Who is on the line: look the number up, see what they ordered before, start the order
 // in one click, and keep a log of every call so nothing gets lost between shifts.
@@ -2429,6 +2531,7 @@ async function go(hash) {
     { const m = hash.match(/^#\/order\/(\d+)/); if (m) { S.order = (await api('/orders/' + m[1])).order; return await screenPos(); } }
     if (hash.startsWith('#/menu')) return await screenMenu();
     if (hash.startsWith('#/printers')) return await screenPrinters();
+    if (hash.startsWith('#/receipt-designer')) return await screenReceiptDesigner();
     if (hash.startsWith('#/license')) return await screenLicense();
     if (hash.startsWith('#/kitchen')) return await screenKitchen();
     if (hash.startsWith('#/buy')) return await screenStock();

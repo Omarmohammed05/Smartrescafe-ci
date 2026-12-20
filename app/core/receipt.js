@@ -1,5 +1,6 @@
 'use strict';
 const { getSetting } = require('./db');
+const designCore = require('./receipt-design');
 
 function money(n) {
   const v = Math.round((Number(n) || 0) * 100) / 100;
@@ -41,15 +42,15 @@ function buildReceiptModel(db, orderId, opts = {}) {
       logo: getSetting(db, 'logo_data', ''),
     },
     meta: [
-      { label: 'فاتورة', value: '#' + (order.number || order.id) },
-      { label: 'التاريخ', value: (order.closed_at || order.created_at || '').replace('T', ' ').slice(0, 16) },
-      { label: 'النوع', value: TYPE_AR[order.type] || order.type },
-      ...(table && getSetting(db, 'receipt_show_table', true) ? [{ label: 'الطاولة', value: table.name }] : []),
-      ...(order.guests > 1 ? [{ label: 'أفراد', value: String(order.guests) }] : []),
-      ...(waiter ? [{ label: 'ويتر', value: waiter.name }] : []),
-      ...(driver && getSetting(db, 'receipt_show_driver', true) ? [{ label: 'درايفر', value: driver.name + (driver.phone ? ' · ' + driver.phone : '') }] : []),
-      ...(order.delivery_address ? [{ label: 'العنوان', value: order.delivery_address }] : []),
-      ...(cashier && getSetting(db, 'receipt_show_cashier', true) ? [{ label: 'كاشير', value: cashier.name }] : []),
+      { key: 'number', label: 'فاتورة', value: '#' + (order.number || order.id) },
+      { key: 'date', label: 'التاريخ', value: (order.closed_at || order.created_at || '').replace('T', ' ').slice(0, 16) },
+      { key: 'type', label: 'النوع', value: TYPE_AR[order.type] || order.type },
+      ...(table && getSetting(db, 'receipt_show_table', true) ? [{ key: 'table', label: 'الطاولة', value: table.name }] : []),
+      ...(order.guests > 1 ? [{ key: 'guests', label: 'أفراد', value: String(order.guests) }] : []),
+      ...(waiter ? [{ key: 'waiter', label: 'ويتر', value: waiter.name }] : []),
+      ...(driver && getSetting(db, 'receipt_show_driver', true) ? [{ key: 'driver', label: 'درايفر', value: driver.name + (driver.phone ? ' · ' + driver.phone : '') }] : []),
+      ...(order.delivery_address ? [{ key: 'address', label: 'العنوان', value: order.delivery_address }] : []),
+      ...(cashier && getSetting(db, 'receipt_show_cashier', true) ? [{ key: 'cashier', label: 'كاشير', value: cashier.name }] : []),
     ],
     items: items.map((it) => ({
       qty: it.qty, name: it.name,
@@ -68,29 +69,63 @@ function padLine(right, left, width) {
   return a + ' '.repeat(gap) + b;
 }
 
-function toText(model, width = 48) {
+function centerLine(text, width) {
+  const t = String(text);
+  if (t.length >= width) return t;
+  return ' '.repeat(Math.floor((width - t.length) / 2)) + t;
+}
+
+function toText(model, width = 48, design) {
+  const d = designCore.normalize(design || model.design);
+  const shown = (id) => designCore.lineOf(d, id).show;
   const L = [];
-  L.push(model.shop.name);
-  if (model.shop.address) L.push(model.shop.address);
-  if (model.shop.phone) L.push(model.shop.phone);
-  L.push('-'.repeat(width));
-  for (const m of model.meta) L.push(padLine(m.label, m.value, width));
-  L.push('-'.repeat(width));
-  for (const it of model.items) {
-    L.push(padLine(`${it.qty} x ${it.name}`, it.total, width));
-    for (const mod of it.modifiers) L.push('  + ' + (mod.name || mod));
-    if (it.notes) L.push('  * ' + it.notes);
+  const rule = () => L.push('-'.repeat(width));
+  for (const line of d.lines) {
+    if (!line.show) continue;
+    if (line.id === 'logo') continue;
+    if (line.id === 'shop_name' && model.shop.name) L.push(line.align === 'center' ? centerLine(model.shop.name, width) : model.shop.name);
+    if (line.id === 'address' && model.shop.address) L.push(line.align === 'center' ? centerLine(model.shop.address, width) : model.shop.address);
+    if (line.id === 'phone' && model.shop.phone) L.push(line.align === 'center' ? centerLine(model.shop.phone, width) : model.shop.phone);
+    if (line.id === 'tax' && model.shop.taxNumber) L.push(line.align === 'center' ? centerLine('س.ت ' + model.shop.taxNumber, width) : 'س.ت ' + model.shop.taxNumber);
+    if (line.id === 'meta') {
+      rule();
+      for (const m of model.meta) if (d.fields[m.key] !== false) L.push(padLine(m.label, m.value, width));
+      rule();
+    }
+    if (line.id === 'items') {
+      for (const it of model.items) {
+        L.push(padLine(`${it.qty} x ${it.name}`, it.total, width));
+        for (const mod of it.modifiers) L.push('  + ' + (mod.name || mod));
+        if (it.notes) L.push('  * ' + it.notes);
+      }
+      rule();
+    }
+    if (line.id === 'totals') {
+      for (const t of model.totals) L.push(padLine(t.label, t.value, width));
+      rule();
+    }
+    if (line.id === 'footer' && model.shop.footer) L.push(line.align === 'center' ? centerLine(model.shop.footer, width) : model.shop.footer);
+    if (line.id === 'uuid' && model.uuid) L.push('ETA: ' + model.uuid);
   }
-  L.push('-'.repeat(width));
-  for (const t of model.totals) L.push(padLine(t.label, t.value, width));
-  L.push('-'.repeat(width));
-  if (model.shop.footer) L.push(model.shop.footer);
-  if (model.uuid) L.push('ETA: ' + model.uuid);
   return L;
 }
 
 function esc(s) {
   return String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+// Each line of the receipt is its own block, so the design can reorder, hide, align and
+// resize any of them without touching the printer pipeline underneath.
+function receiptBody(model, d, st, parts) {
+  const out = [];
+  for (const line of d.lines) {
+    if (!line.show) continue;
+    const build = parts[line.id];
+    if (!build) continue;
+    const html = build(line, st);
+    if (html) out.push(html);
+  }
+  return out.join('\n');
 }
 
 function toHtml(model, opts = {}) {
@@ -110,7 +145,11 @@ function toHtml(model, opts = {}) {
     if (!/\d/.test(t)) return esc(t);
     return esc(t).replace(/([+\d][\d\s()\/+:.-]*\d)/g, (m) => `<span class="num">${m}</span>`);
   };
-  const meta = model.meta.map((m) => `<div class="meta"><b>${esc(m.label)}</b>${num(m.value)}</div>`).join('');
+  const d = designCore.normalize(opts.design || model.design);
+  const SZ = { s: widthMm === 58 ? 11 : 13, m: widthMm === 58 ? 13 : 15, l: widthMm === 58 ? 19 : 23, xl: widthMm === 58 ? 24 : 30 };
+  const st = (l) => `text-align:${l.align};font-size:${SZ[l.size] || SZ.m}px`;
+  const meta = model.meta.filter((m) => d.fields[m.key] !== false)
+    .map((m) => `<div class="meta"><b>${esc(m.label)}</b>${num(m.value)}</div>`).join('');
   const totals = model.totals.map((t) => `<div class="tot${t.bold ? ' b' : ''}${t.big ? ' big' : ''}"><b>${esc(t.label)}</b><span>${esc(t.value)}</span></div>`).join('');
   return `<!doctype html><html dir="rtl" lang="ar"><head><meta charset="utf-8">
 <style>
@@ -137,21 +176,25 @@ function toHtml(model, opts = {}) {
   .foot{text-align:center;font-size:${widthMm === 58 ? 12 : 14}px;margin-top:8px}
   .uuid{text-align:center;font-size:10px;direction:ltr;letter-spacing:.4px}
 </style></head><body>
-  ${model.shop.showLogo && model.shop.logo ? `<div class="logo" style="background:none"><img src="${model.shop.logo}" alt="" style="width:64px;height:64px;object-fit:contain"></div>` : model.shop.showLogo ? `<div class="logo"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>` : ''}
-  <h1>${esc(model.shop.name)}</h1>
-  ${model.shop.address ? `<p class="sub">${esc(model.shop.address)}</p>` : ''}
-  ${model.shop.phone ? `<p class="sub">${num(model.shop.phone)}</p>` : ''}
-  ${model.shop.taxNumber ? `<p class="sub">س.ت ${num(model.shop.taxNumber)}</p>` : ''}
-  <hr>
-  ${meta}
-  <hr>
-  <div class="hd"><span class="q">كمية</span><span class="n">الصنف</span><span class="p">السعر</span><span class="t">الإجمالي</span></div>
-  ${rows}
-  <hr>
-  ${totals}
-  <div class="foot">${esc(model.shop.footer)}</div>
-  ${model.uuid ? `<div class="uuid">${esc(model.uuid)}</div>` : ''}
+  ${receiptBody(model, d, st, {
+    logo: (l) => (model.shop.showLogo
+      ? (model.shop.logo
+        ? `<div class="logo" style="background:none;${st(l)}"><img src="${model.shop.logo}" alt="" style="width:64px;height:64px;object-fit:contain"></div>`
+        : `<div class="logo" style="${st(l)}"><svg viewBox="0 0 64 64" fill="none"><path d="M14 34h36a2 2 0 0 1 2 2c0 6.6-5.4 12-12 12H24c-6.6 0-12-5.4-12-12a2 2 0 0 1 2-2Z" fill="#fff"/><path d="M10 52h44" stroke="#fff" stroke-width="4" stroke-linecap="round"/><path d="M24 22c0-3 3-3 3-6M33 22c0-3 3-3 3-6M42 22c0-3 3-3 3-6" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg></div>`)
+      : ''),
+    shop_name: (l) => (model.shop.name ? `<h1 style="${st(l)}">${esc(model.shop.name)}</h1>` : ''),
+    address: (l) => (model.shop.address ? `<p class="sub" style="${st(l)}">${esc(model.shop.address)}</p>` : ''),
+    phone: (l) => (model.shop.phone ? `<p class="sub" style="${st(l)}">${num(model.shop.phone)}</p>` : ''),
+    tax: (l) => (model.shop.taxNumber ? `<p class="sub" style="${st(l)}">س.ت ${num(model.shop.taxNumber)}</p>` : ''),
+    meta: (l) => (meta ? `<hr><div style="${st(l)}">${meta}</div><hr>` : ''),
+    items: (l) => `<div style="${st(l)}">
+      <div class="hd"><span class="q">كمية</span><span class="n">الصنف</span><span class="p">السعر</span><span class="t">الإجمالي</span></div>
+      ${rows}<hr></div>`,
+    totals: (l) => `<div style="${st(l)}">${totals}<hr></div>`,
+    footer: (l) => (model.shop.footer ? `<div class="foot" style="${st(l)}">${esc(model.shop.footer)}</div>` : ''),
+    uuid: (l) => (model.uuid ? `<div class="uuid">${esc(model.uuid)}</div>` : ''),
+  })}
 </body></html>`;
 }
 
-module.exports = { buildReceiptModel, toText, toHtml, money, TYPE_AR, PAY_AR };
+module.exports = { buildReceiptModel, toText, toHtml, money, TYPE_AR, PAY_AR, padLine };

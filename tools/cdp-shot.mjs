@@ -254,6 +254,29 @@ await evaluate(`(() => { const i = document.querySelector('#inv-q'); if (i) { i.
 await sleep(1600);
 await shot('46b-invoices-search'); made.push('46b-invoices-search');
 
+// receipt designer: the default layout, then an edit through the real controls
+await goto('#/receipt-designer', 2400);
+await shot('49-designer'); made.push('49-designer');
+await evaluate(`(() => {
+  const clickAlign = () => document.querySelector('[data-line="shop_name"] [data-align]').click();
+  clickAlign(); clickAlign();
+  return true;
+})()`);
+await evaluate(`(() => {
+  const sel = document.querySelector('[data-line="shop_name"] [data-size]');
+  if (sel) { sel.value = 'xl'; sel.dispatchEvent(new Event('change')); }
+  const cash = document.querySelector('[data-field="cashier"]');
+  if (cash) { cash.checked = false; cash.dispatchEvent(new Event('change')); }
+  const tax = document.querySelector('[data-show="tax"]');
+  if (tax) tax.click();
+  return true;
+})()`);
+await sleep(1800);
+await shot('49b-designer-edited'); made.push('49b-designer-edited');
+await evaluate(`document.querySelector('[data-act="save"]').click(); 1`);
+await sleep(1400);
+
+
 // points at the till: an order for a customer who has points, payment dialog open with points applied
 const pid = await evaluate(`(async () => {
   const h = { 'content-type': 'application/json', 'x-token': S.token };
