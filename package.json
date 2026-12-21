@@ -1,8 +1,9 @@
 {
   "name": "smartrescafe",
   "productName": "Smart ResCafe",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Smart ResCafe - restaurant and cafe management (offline desktop)",
+  "homepage": "https://smartrescafe.pages.dev",
   "main": "app/main.js",
   "scripts": {
     "start": "electron .",
@@ -93,7 +94,8 @@
       ],
       "category": "Office",
       "icon": "build/icon.png",
-      "artifactName": "SmartResCafe-${version}.${ext}"
+      "artifactName": "SmartResCafe-${version}.${ext}",
+      "maintainer": "Omar Mohamed <9omar1.mohamed0@gmail.com>"
     }
   }
 }
