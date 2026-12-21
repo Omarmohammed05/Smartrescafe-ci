@@ -3,16 +3,36 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { getSetting, setSetting } = require('./db');
 
 const PRODUCT = 'smartrescafe';
 const PUB_PATH = path.join(__dirname, 'vendor-pub.pem');
 
+// The machine's own identifier, from the place each system keeps one that survives a reinstall
+// of the program and, on Windows and macOS, a reinstall of the system itself.
 function machineId() {
+  // Linux
   for (const f of ['/etc/machine-id', '/var/lib/dbus/machine-id']) {
-    try { const s = fs.readFileSync(f, 'utf8').trim(); if (s) return s; } catch { /* next */ }
+    try { const s = fs.readFileSync(f, 'utf8').trim(); if (s) return 'lin:' + s; } catch { /* next */ }
   }
-  return os.hostname();
+  // macOS: the hardware UUID of the logic board, unchanged by reinstalling the system
+  if (process.platform === 'darwin') {
+    try {
+      const out = execFileSync('/usr/sbin/ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], { timeout: 3000, encoding: 'utf8' });
+      const m = out.match(/"IOPlatformUUID"\s*=\s*"([^"]+)"/);
+      if (m) return 'mac:' + m[1];
+    } catch { /* fall through */ }
+  }
+  // Windows: MachineGuid, which belongs to the installed system
+  if (process.platform === 'win32') {
+    try {
+      const out = execFileSync('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], { timeout: 3000, encoding: 'utf8' });
+      const m = out.match(/MachineGuid\s+REG_SZ\s+([0-9a-fA-F-]{20,})/);
+      if (m) return 'win:' + m[1].trim();
+    } catch { /* fall through */ }
+  }
+  return 'host:' + os.hostname();
 }
 
 function cpuModel() {
