@@ -20,15 +20,16 @@ const PORT = 4182, CDP = 9338, RELAY = 'https://smartrescafe-licences.gym-softwa
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const dbFile = path.join(ROOT, 'data', 'assistant-live.db');
-for (const f of [dbFile, dbFile + '-wal', dbFile + '-shm']) fs.rmSync(f, { force: true });
+// the same database is reused between runs so the paired device keeps its secret
+if (!fs.existsSync(dbFile)) for (const f of [dbFile + '-wal', dbFile + '-shm']) fs.rmSync(f, { force: true });
 const r = demoData(dbFile);
 setSetting(r.db, 'restaurant_name', 'كافيه ريزيدنس');
 setSetting(r.db, 'profile_done', true);
 setSetting(r.db, 'assistant_enabled', true);
 setSetting(r.db, 'license_relay_url', RELAY);
 
-await dash.newCode(r.db, 1);
-console.log('shop registered on the live relay');
+try { await dash.newCode(r.db, 1); console.log('shop registered on the live relay'); }
+catch (e) { console.log('shop already paired:', e.message); }
 
 const server = createServer({ db: r.db, outDir: path.join(ROOT, 'data', 'print-outs') });
 await new Promise((res) => server.listen(PORT, '0.0.0.0', res));

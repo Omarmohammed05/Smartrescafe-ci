@@ -93,7 +93,9 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
           if (!device) return null;
           const shop = await store.get('shop', device);
           if (!shop || shop.secret_hash !== await hash(String((b && b.secret) || ''))) return null;
-          return { device };
+          const row = rows.get(key('smartrescafe', device));
+          const licence = (row && row.shop) || shop.shop || device;
+          return { device, licence: String(licence).trim().toLowerCase() || device };
         },
         // the harness has no provider key: it answers with a fixed invoice so the screens and the
         // approval path can be tried offline. The deployed worker calls Google for real.

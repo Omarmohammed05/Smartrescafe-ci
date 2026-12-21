@@ -2354,10 +2354,10 @@ async function screenSettings(tab) {
           <label style="flex:1">المساعد شغال<br><small style="color:var(--muted)">زرار عايم في كل شاشة: سؤال بالكتابة أو صورة فاتورة مورد</small></label>
           <button class="btn ${on('assistant_enabled') ? 'green' : 'ghost'}" data-switch="assistant_enabled">${on('assistant_enabled') ? 'مفتوح' : 'مقفول'}</button>
         </div>
-        <div class="kv"><span>استهلاك النهاردة</span><b>${u.used == null ? '—' : u.used + ' من ' + (u.limit || ASSIST_LIMIT)}</b></div>
-        <div class="kv"><span>فاضل للمحل النهاردة</span><b>${left == null ? '—' : left + ' سؤال'}</b></div>
+        <div class="kv"><span>استهلاك الترخيص النهاردة</span><b>${u.used == null ? '—' : u.used + ' من ' + (u.limit || ASSIST_LIMIT)}</b></div>
+        <div class="kv"><span>فاضل للترخيص النهاردة</span><b>${left == null ? '—' : left + ' سؤال'}</b></div>
         ${u.off ? '<div class="note bad">مش قادر يقرأ العداد — اتأكد إن السيرفر متظبط وإن النت شغال.</div>' : ''}
-        <p style="color:var(--muted);font-size:12px;margin-top:10px">المفتاح محفوظ على سيرفر الترخيص بس، مش جوه البرنامج. البرنامج يبعت السؤال والصورة للسيرفر، والسيرفر هو اللي يكلّم جوجل ويعدّ الاستهلاك.</p>
+        <p style="color:var(--muted);font-size:12px;margin-top:10px">الحد ٣٠ رسالة في اليوم لكل ترخيص، وكل الأجهزة على نفس الترخيص بتشترك فيه. المفتاح محفوظ على سيرفر الترخيص بس، مش جوه البرنامج. البرنامج يبعت السؤال والصورة للسيرفر، والسيرفر هو اللي يكلّم جوجل ويعدّ الاستهلاك.</p>
       </div></div>
       <div class="panel"><h3>إيه اللي المساعد بيعمله</h3><div style="padding:12px">
         <div class="kv"><span>صورة فاتورة مورد</span><b>ملخص فاتورة شراء</b></div>
@@ -2807,7 +2807,7 @@ async function screenAudit(params) {
 // One floating button on every screen. The shop can type a question or photograph a supplier
 // invoice; the photo is re-encoded through a canvas first so nothing but pixels leaves the
 // machine. What comes back is a proposal, and nothing is written until the summary is approved.
-const ASSIST_LIMIT = 40;
+const ASSIST_LIMIT = 30;
 
 function assistState() {
   if (!S.assist) S.assist = { open: false, busy: false, msgs: [], photo: null, used: null, limit: ASSIST_LIMIT, fetched: false };
@@ -2933,23 +2933,25 @@ function renderAssist() {
   if (fab) fab.classList.toggle('on', st.open);
   if (!st.open) { root.innerHTML = ''; return; }
   const left = st.used == null ? st.limit : Math.max(0, st.limit - st.used);
+  const spent = left === 0 && st.used != null;
   root.innerHTML = `<div class="as-panel">
     <header>
       <span class="as-title">${ICON.spark} المساعد</span>
-      <span class="as-quota">فاضل ${left} من ${st.limit} النهاردة</span>
+      <span class="as-quota">${spent ? 'خلصت رسائل النهاردة' : `فاضل ${left} من ${st.limit} النهاردة`}</span>
       <button class="x" id="as-close">×</button>
     </header>
     <div class="as-body" id="as-body">
       ${st.msgs.length ? st.msgs.map(assistMsgHtml).join('')
         : `<div class="as-hint">اسأل عن أي حاجة في المحل، أو صوّر فاتورة مورد وهو يقراها ويحوّلها لمشتريات تشوفها وتوافق عليها الأول.</div>`}
       ${st.busy ? `<div class="as-msg"><div class="as-bubble typing">بيفكر…</div></div>` : ''}
+      ${spent ? `<div class="as-msg"><div class="as-bubble bad">خلصت الـ ${st.limit} رسالة بتوع النهاردة على الترخيص ده. المساعد بيرجع بكرة، وكل الأجهزة على نفس الترخيص بتشترك في نفس العدد.</div></div>` : ''}
     </div>
     <div class="as-foot">
       ${st.photo ? `<div class="as-photo"><img src="${st.photo.dataUrl}" alt=""><span>الصورة جاهزة — الموقع والبيانات اتشالت</span><button class="btn ghost" id="as-drop">شيل</button></div>` : ''}
       <div class="as-input">
         <button class="btn ghost" id="as-cam" title="صوّر فاتورة">${ICON.camera}</button>
         <input id="as-text" placeholder="اكتب سؤالك…" ${st.busy ? 'disabled' : ''} autocomplete="off">
-        <button class="btn green" id="as-send" ${st.busy ? 'disabled' : ''}>${st.busy ? '…' : 'إرسال'}</button>
+        <button class="btn green" id="as-send" ${st.busy || spent ? 'disabled' : ''}>${st.busy ? '…' : 'إرسال'}</button>
       </div>
     </div>
   </div>`;

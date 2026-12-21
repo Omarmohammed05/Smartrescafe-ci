@@ -1,7 +1,7 @@
 // The assistant: the relay side (key held there, quota enforced) and the app side (a proposal
 // becomes a purchase only when the user approves it).
 import crypto from 'node:crypto';
-import { assistantRoute, ASSISTANT_PER_SHOP_DAY } from '../relay/core.mjs';
+import { assistantRoute, ASSISTANT_PER_LICENCE_DAY } from '../relay/core.mjs';
 import { openDb, setSetting, getSetting } from '../app/core/db.js';
 import { seed } from '../app/core/seed.js';
 import * as assistant from '../app/core/assistant.js';
@@ -21,8 +21,14 @@ function memoryStore() {
 export async function assistantSuite({ eq, check, call, tok }) {
   // ---- the relay
   const store = memoryStore();
-  const shopOf = async (b) => (b && /^SHOP-\d$/.test(b.device || '') ? { device: b.device } : null);
-  const route = (path, method, body = {}) => assistantRoute({ store, hash, path, method, body, shopOf });
+  // devices belong to licences: SHOP-1 and SHOP-1B share one licence, SHOP-2 has its own
+  const LICENCES = { 'SHOP-1': 'lic-a', 'SHOP-1B': 'lic-a', 'SHOP-2': 'lic-b' };
+  const shopOf = async (b) => {
+    const device = b && b.device;
+    if (!device || !LICENCES[device]) return null;
+    return { device, licence: LICENCES[device] };
+  };
+  const route = (path, method, body = {}, now) => assistantRoute({ store, hash, path, method, body, shopOf, now });
 
   eq('assistant: asking without a registered shop is refused', (await route('/api/assistant/ask', 'POST', { prompt: 'x' })).status, 401);
   const stub = await route('/api/assistant/ask', 'POST', { device: 'SHOP-1', prompt: 'اقرأ الفاتورة' });
@@ -30,17 +36,37 @@ export async function assistantSuite({ eq, check, call, tok }) {
   eq('assistant: and says so plainly', stub.body.stub, true);
   eq('assistant: the first question counts one', stub.body.used, 1);
   const usage = await route('/api/assistant/usage', 'GET', { device: 'SHOP-1' });
-  eq('assistant: usage reports what is left of the day', usage.body.limit, ASSISTANT_PER_SHOP_DAY);
+  eq('assistant: usage reports what is left of the day', usage.body.limit, ASSISTANT_PER_LICENCE_DAY);
+  eq('assistant: the licence starts the day at 30', ASSISTANT_PER_LICENCE_DAY, 30);
 
-  // the allowance is per shop per day, and it is enforced at the relay, not in the app
-  for (let i = 1; i < ASSISTANT_PER_SHOP_DAY; i++) await route('/api/assistant/ask', 'POST', { device: 'SHOP-1', prompt: 'x' });
+  // a second device on the same licence shares the same 30
+  const secondDevice = await route('/api/assistant/ask', 'POST', { device: 'SHOP-1B', prompt: 'x' });
+  eq('assistant: a second device on the licence counts against the same 30', secondDevice.body.used, 2);
+  eq('assistant: and sees the same limit', secondDevice.body.limit, 30);
+  const usageB = await route('/api/assistant/usage', 'GET', { device: 'SHOP-1B' });
+  eq('assistant: the second device reads the licence count', usageB.body.used, 2);
+
+  // the licence is the unit, not the device: one licence running out leaves the other alone
+  for (let i = 2; i < ASSISTANT_PER_LICENCE_DAY; i++) await route('/api/assistant/ask', 'POST', { device: i % 2 ? 'SHOP-1' : 'SHOP-1B', prompt: 'x' });
   const over = await route('/api/assistant/ask', 'POST', { device: 'SHOP-1', prompt: 'x' });
-  eq('assistant: the daily allowance stops the shop at the limit', over.status, 429);
-  const otherShop = await route('/api/assistant/ask', 'POST', { device: 'SHOP-2', prompt: 'x' });
-  check('assistant: one shop hitting the limit does not stop another', otherShop.status !== 429, String(otherShop.status));
+  eq('assistant: the 30 stops the licence', over.status, 429);
+  eq('assistant: and says how many were used', over.body.used, 30);
+  const overB = await route('/api/assistant/ask', 'POST', { device: 'SHOP-1B', prompt: 'x' });
+  eq('assistant: the second device on that licence is refused too', overB.status, 429);
+  const otherLicence = await route('/api/assistant/ask', 'POST', { device: 'SHOP-2', prompt: 'x' });
+  eq('assistant: a different licence still has its own 30', otherLicence.status, 200);
+  eq('assistant: and starts at one', otherLicence.body.used, 1);
+
+  // tomorrow the counter starts again
+  const tomorrow = new Date(Date.now() + 24 * 3600e3);
+  const reset = await route('/api/assistant/usage', 'GET', { device: 'SHOP-1' }, tomorrow);
+  eq('assistant: the count resets the next day', reset.body.used, 0);
+  const nextAsk = await route('/api/assistant/ask', 'POST', { device: 'SHOP-1', prompt: 'x' }, tomorrow);
+  eq('assistant: and the licence can ask again', nextAsk.status, 200);
 
   // a photo is checked before it costs the key anything
   const big = await route('/api/assistant/ask', 'POST', { device: 'SHOP-2', image: 'A'.repeat(4_000_001) });
+  eq('assistant: a photo is refused before it counts against the licence', (await route('/api/assistant/usage', 'GET', { device: 'SHOP-2' })).body.used, 1);
   eq('assistant: an oversized photo is refused', big.status, 400);
 
   // ---- the app side

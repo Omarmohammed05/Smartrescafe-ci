@@ -386,7 +386,8 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
   return { status: 404, body: { error: 'مش موجود' } };
 }
 
-const ASSISTANT_PER_SHOP_DAY = 40;
+const ASSISTANT_PER_LICENCE_DAY = 30;
+const ASSISTANT_PER_SHOP_DAY = ASSISTANT_PER_LICENCE_DAY;
 
 function cleanAsk(body = {}) {
   const prompt = String(body.prompt || '').slice(0, 2000);
@@ -408,12 +409,14 @@ async function assistantRoute({ store, hash, now = new Date(), body = {}, path =
     const c = cleanAsk(body);
     if (c.error) return { status: 400, body: { error: c.error } };
 
-    // one counter per shop per day, so the free key is shared fairly and never run dry by one shop
+    // one counter per LICENCE per day: a second and third device on the same licence share the
+    // same 30, and a different licence gets its own 30
     const day = iso.slice(0, 10);
-    const key = 'assistant:' + shop.device + ':' + day;
+    const licence = shop.licence || shop.device;
+    const key = 'assistant:' + licence + ':' + day;
     const used = (await store.get('usage', key)) || { count: 0 };
     if (used.count >= ASSISTANT_PER_SHOP_DAY) {
-      return { status: 429, body: { error: 'وصلت لحد المساعد النهاردة — جرّب بكرة', limit: ASSISTANT_PER_SHOP_DAY } };
+      return { status: 429, body: { error: 'خلصت الـ 30 رسالة بتوع النهاردة على الترخيص ده — المساعد هيرجع بكرة', limit: ASSISTANT_PER_LICENCE_DAY, used: used.count } };
     }
     let answer;
     try {
@@ -422,15 +425,16 @@ async function assistantRoute({ store, hash, now = new Date(), body = {}, path =
       return { status: 502, body: { error: 'المساعد مش راد دلوقتي — جرّب تاني' } };
     }
     await store.put('usage', key, { count: used.count + 1, at: iso });
-    return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_SHOP_DAY } };
+    return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_LICENCE_DAY } };
   }
 
   if (path === '/api/assistant/usage' && method === 'GET') {
     const shop = shopOf ? await shopOf(body) : null;
     if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
     const day = iso.slice(0, 10);
-    const used = (await store.get('usage', 'assistant:' + shop.device + ':' + day)) || { count: 0 };
-    return { status: 200, body: { used: used.count, limit: ASSISTANT_PER_SHOP_DAY, day } };
+    const licence = shop.licence || shop.device;
+    const used = (await store.get('usage', 'assistant:' + licence + ':' + day)) || { count: 0 };
+    return { status: 200, body: { used: used.count, limit: ASSISTANT_PER_LICENCE_DAY, day } };
   }
 
   return { status: 404, body: { error: 'مش موجود' } };
@@ -748,7 +752,11 @@ export default {
           if (!device) return null;
           const shop = await store.get('shop', device);
           if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
-          return { device };
+          // which licence this device belongs to, taken from the relay's own record, never from
+          // what the app claims: the customer on the issued licence, else the paired shop name
+          const row = await env.DB.prepare('SELECT shop FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first();
+          const licence = (row && row.shop) || shop.shop || device;
+          return { device, licence: String(licence).trim().toLowerCase() || device };
         },
         ask: env.AI ? async (c) => aiAsk(env, c)
           : (await groqKey(env)) ? async (c) => groqAsk(env, c)

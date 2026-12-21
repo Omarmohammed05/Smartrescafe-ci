@@ -307,7 +307,11 @@ export default {
           if (!device) return null;
           const shop = await store.get('shop', device);
           if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
-          return { device };
+          // which licence this device belongs to, taken from the relay's own record, never from
+          // what the app claims: the customer on the issued licence, else the paired shop name
+          const row = await env.DB.prepare('SELECT shop FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first();
+          const licence = (row && row.shop) || shop.shop || device;
+          return { device, licence: String(licence).trim().toLowerCase() || device };
         },
         ask: env.AI ? async (c) => aiAsk(env, c)
           : (await groqKey(env)) ? async (c) => groqAsk(env, c)
