@@ -1,7 +1,8 @@
 name: release
 
 # Builds the installers on the real platforms and attaches them to a release.
-# macos-latest produces the dmg (hdiutil only exists on macOS), windows-latest the
+# macos-15-intel (the Intel pool, which has capacity when the Apple-silicon pool is
+# starved) produces the dmg (hdiutil only exists on macOS), windows-latest the
 # NSIS setup, ubuntu the AppImage and deb. Nothing is signed, so macOS shows the
 # "damaged" warning on first open and Windows shows SmartScreen; the README says so.
 on:
@@ -15,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: macos-15-intel
             target: --mac dmg --arm64 --x64
             artifact: mac
           - os: windows-latest
@@ -25,6 +26,8 @@ jobs:
             target: --linux AppImage deb --x64
             artifact: linux
     runs-on: ${{ matrix.os }}
+    # A starved macOS runner must not block the Linux and Windows installers.
+    continue-on-error: ${{ matrix.os == 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
