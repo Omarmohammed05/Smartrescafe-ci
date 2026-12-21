@@ -157,12 +157,29 @@ async function registerBranch(db, post = defaultPost) {
 function progressOf(db, orderId) {
   const o = db.prepare('SELECT * FROM orders WHERE id=?').get(Number(orderId));
   if (!o) return null;
-  if (o.status === 'paid' || o.status === 'void') return 'done';
-  if (o.type === 'delivery' && o.driver_id) return 'on_the_way';
+  // a cancelled order is its own thing: it must never read as fulfilled
+  if (o.status === 'void') return 'cancelled';
+
+  // what the kitchen has actually done, which is the only thing that decides the stage
   const items = db.prepare("SELECT status FROM order_items WHERE order_id=? AND status<>'void'").all(o.id);
-  if (items.length && items.every((i) => i.status === 'ready' || i.status === 'served')) return 'ready';
-  if (items.some((i) => i.status === 'preparing')) return 'preparing';
-  return 'received';
+  const allReady = items.length > 0 && items.every((i) => i.status === 'ready' || i.status === 'served');
+  const allServed = items.length > 0 && items.every((i) => i.status === 'served');
+  const anyStarted = items.some((i) => i.status === 'preparing' || i.status === 'ready' || i.status === 'served');
+
+  if (o.type === 'delivery') {
+    // a delivery is only finished once it has been handed over; payment before that is just
+    // the customer paying, not the food arriving
+    // a delivery is finished only once every line has been handed over (served), not when the
+    // customer has paid: paying early must never read as delivered
+    if (allServed && o.status === 'paid') return 'done';
+    if (o.driver_id && allReady) return 'on_the_way';
+    return anyStarted ? (allReady ? 'ready' : 'preparing') : 'received';
+  }
+
+  // at the counter, payment closes an order that is actually ready; paid while it is still
+  // being made stays where the kitchen is
+  if (allReady) return o.status === 'paid' ? 'done' : 'ready';
+  return anyStarted ? 'preparing' : 'received';
 }
 
 async function collectOnce(db, opts = {}) {

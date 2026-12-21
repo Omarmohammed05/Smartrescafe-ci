@@ -399,7 +399,7 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
     const shop = shopOf ? await shopOf(body, query) : null;
     if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
     const items = Array.isArray(body.items) ? body.items.slice(0, 100) : [];
-    const ok = ['received', 'preparing', 'ready', 'on_the_way', 'done'];
+    const ok = ['received', 'preparing', 'ready', 'on_the_way', 'done', 'cancelled'];
     let updated = 0;
     for (const it of items) {
       const row = await store.get('order', String(it.id || ''));

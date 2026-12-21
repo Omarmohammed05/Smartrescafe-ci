@@ -68,6 +68,8 @@
              border-radius:10px; padding:10px 12px; font-size:14px; }
   .warnline { color:#a01b1b; font-size:14px; }
   .small { font-size:13px; color:var(--muted); margin-top:18px; }
+  .cancelled { display:inline-block; background:#fdecec; color:#a01b1b; border:1px solid #f5c2c2;
+               border-radius:12px; padding:10px 18px; font-size:19px; font-weight:700; margin-bottom:6px; }
   .lookup { padding:12px; }
   .lookup .row2 { display:flex; gap:8px; }
   .lookup input { flex:1; border:1px solid var(--line); border-radius:10px; padding:11px 12px;
@@ -227,7 +229,16 @@
     { key: 'done', ar: 'خلص' },
   ];
 
+  const CANCELLED = { ar: 'الطلب اتلغى', note: 'المحل لغى الطلب ده. لو مش فاهم السبب، كلم المحل.' };
+
   function showTracking(number, total, refused, state, progress) {
+    if (progress === 'cancelled') {
+      document.body.innerHTML = '<div class="done">' +
+        '<div class="cancelled">' + CANCELLED.ar + '</div>' +
+        '<p>رقم الطلب ' + (number || '') + '</p>' +
+        '<p class="warnline">' + CANCELLED.note + '</p></div>';
+      return;
+    }
     const at = STEPS.findIndex((s) => s.key === (progress || 'received'));
     const rows = STEPS.map((s, i) => {
       const on = i <= at && state === 'accepted';

@@ -193,10 +193,43 @@ export async function collectSuite({ eq, check }) {
     body: { client_ref: 'collect-2', branch: 'SHOP-1', type: 'delivery', lines: [{ itemId: item.id, qty: 1 }] } });
   await online.collectOnce(db, { post });
   const delLocal = db.prepare("SELECT order_id FROM online_orders WHERE client_ref='collect-2'").get().order_id;
+  db.prepare("UPDATE order_items SET status='ready' WHERE order_id=?").run(delLocal);
   db.prepare("UPDATE orders SET driver_id=1 WHERE id=?").run(delLocal);
   await online.collectOnce(db, { post });
   const delStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-2' }, shopOf });
   eq('collect: a delivery with a driver shows on the way', delStatus.body.progress, 'on_the_way');
+
+  // ---- a voided order must never read as fulfilled
+  const voidRef = await orderRoute({ store, hash, path: '/api/order/' + reg.token, method: 'POST', query: {}, shopOf,
+    body: { client_ref: 'collect-3', branch: 'SHOP-1', lines: [{ itemId: item.id, qty: 1 }] } });
+  await online.collectOnce(db, { post });
+  const voidLocal = db.prepare("SELECT order_id FROM online_orders WHERE client_ref='collect-3'").get().order_id;
+  const acceptedStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-3' }, shopOf });
+  eq('collect: the voided order was accepted first', acceptedStatus.body.state, 'accepted');
+  db.prepare("UPDATE orders SET status='void' WHERE id=?").run(voidLocal);
+  await online.collectOnce(db, { post });
+  const voidStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-3' }, shopOf });
+  eq('collect: a voided order reads as cancelled, not done', voidStatus.body.progress, 'cancelled');
+  check('collect: and it never reads as done', voidStatus.body.progress !== 'done', String(voidStatus.body.progress));
+
+  // ---- a paid delivery that has not been handed over is not finished
+  const paid = await orderRoute({ store, hash, path: '/api/order/' + reg.token, method: 'POST', query: {}, shopOf,
+    body: { client_ref: 'collect-4', branch: 'SHOP-1', type: 'delivery', lines: [{ itemId: item.id, qty: 1 }] } });
+  await online.collectOnce(db, { post });
+  const paidLocal = db.prepare("SELECT order_id FROM online_orders WHERE client_ref='collect-4'").get().order_id;
+  db.prepare("UPDATE orders SET status='paid' WHERE id=?").run(paidLocal);
+  await online.collectOnce(db, { post });
+  const paidStatus = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-4' }, shopOf });
+  eq('collect: paying a delivery early does not finish it', paidStatus.body.progress, 'received');
+  db.prepare("UPDATE order_items SET status='preparing' WHERE order_id=?").run(paidLocal);
+  await online.collectOnce(db, { post });
+  const paidPrep = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-4' }, shopOf });
+  eq('collect: a paid delivery that is being made shows being prepared', paidPrep.body.progress, 'preparing');
+  db.prepare("UPDATE order_items SET status='ready' WHERE order_id=?").run(paidLocal);
+  db.prepare("UPDATE orders SET driver_id=1 WHERE id=?").run(paidLocal);
+  await online.collectOnce(db, { post });
+  const paidWay = await orderRoute({ store, hash, path: '/api/order/' + reg.token + '/status', method: 'GET', query: { client_ref: 'collect-4' }, shopOf });
+  eq('collect: then on the way, still not done', paidWay.body.progress, 'on_the_way');
 
   // the switch off stops collection entirely
   setSetting(db, 'online_ordering', false);
