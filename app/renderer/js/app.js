@@ -320,7 +320,8 @@ function sidebarItems() {
 }
 
 function shell(contentHtml, activeHref) {
-  const lic = S.boot.license || {};
+  const b = S.boot || {};
+  const lic = b.license || {};
   // The trial is silent: no banner and no remaining days in the shell. A paid licence
   // shows its validity, and a locked copy says so.
   const licChip = lic.mode === 'licensed'
@@ -379,6 +380,10 @@ function shell(contentHtml, activeHref) {
 }
 
 function mountShell(html, active) {
+  // The shell belongs to a signed-in session: before boot there is no user, no branch and no
+  // licence to draw. Anything that tries to draw a screen early (a shortcut pressed on the
+  // login card, a stale hash) lands back on the login card instead of crashing.
+  if (!S.boot) { if (S.token) S.token = null; screenLogin(); return; }
   if (S.timer) { clearInterval(S.timer); S.timer = null; }
   $('#app').innerHTML = shell(html, active);
   startClock();
@@ -2285,6 +2290,10 @@ function restartApp() {
 }
 
 // ------------------------------------------------------------------ settings + subscription + backup
+// the connected-devices row is built but not shown yet: it is not in the build a buyer installs,
+// and the film has to match that. Flip to true when it ships.
+const BRANCH_DEVICES_ROW = false;
+
 async function screenSettings(tab) {
   tab = tab || 'profile';
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
@@ -2321,6 +2330,7 @@ async function screenSettings(tab) {
         <p class="note">الجهاز الرئيسي بيفضل مفتوح وبيمسك قاعدة البيانات، وأي جهاز تاني في الفرع بيسأله من أي مكان عبر خدمة على كلاودفلير. اللي بيتبعت مشفّر بمفتاح الفرع، والخدمة نفسها مش بتقدر تقراه.</p>
         <div class="kv"><span>الحالة</span><b style="color:${br.on ? '#2E9E5B' : '#B4242B'}">${br.on ? 'شغال' : 'مقفول'}</b></div>
         <div class="kv"><span>الدور</span><b>${br.role === 'main' ? 'الجهاز الرئيسي' : 'جهاز فرعي'}</b></div>
+        ${BRANCH_DEVICES_ROW ? `<div class="kv"><span>الأجهزة المتصلة دلوقتي</span><b id="branch-devices">…</b></div>` : ''}
         <div class="form-row"><label>عنوان الخدمة</label><input id="branch-hub" dir="ltr" value="${esc(br.hub || 'https://smartrescafe-branch.gym-software.workers.dev')}"></div>
         <div style="display:flex;gap:8px;margin-top:10px">
           <button class="btn green" data-act="branch-on">${br.on ? 'تحديث' : 'تشغيل الربط'}</button>
@@ -2517,6 +2527,12 @@ async function screenSettings(tab) {
     } catch (e) { toast(e.message, true); }
   };
   document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => screenSettings(b.dataset.tab));
+  const devEl = BRANCH_DEVICES_ROW ? document.querySelector('#branch-devices') : null;
+  if (devEl) {
+    api('/branch/health').then((h) => {
+      devEl.textContent = h.unreachable ? 'الخدمة مش رادة' : (h.main ? 'الجهاز الرئيسي' : 'مفيش') + (h.secondaries ? ' + ' + h.secondaries + ' جهاز' : '');
+    }).catch(() => { devEl.textContent = '—'; });
+  }
   const bOn = document.querySelector('[data-act="branch-on"]');
   if (bOn) bOn.onclick = async () => {
     try {
@@ -3677,6 +3693,7 @@ async function screenInvoices(params) {
 
 // ------------------------------------------------------------------ router
 async function go(hash) {
+  if (!S.boot && !S.token) return screenLogin();
   S.route = hash;
   // moving to another screen always closes whatever dialog or menu was open
   const mr = $('#modal-root'); if (mr) mr.innerHTML = '';
@@ -3725,6 +3742,8 @@ async function go(hash) {
 
 window.addEventListener('hashchange', () => go(location.hash || '#/home'));
 window.addEventListener('keydown', (e) => {
+  // the shortcuts belong to the signed-in screens; on the login card they do nothing
+  if (!S.boot) return;
   if (e.key === 'F1') { e.preventDefault(); go('#/home'); }
   if (e.key === 'F2') { e.preventDefault(); go('#/pos'); }
   if (e.key === 'F3' && S.order) { e.preventDefault(); payModal(); }
