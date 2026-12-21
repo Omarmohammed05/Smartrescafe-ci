@@ -38,6 +38,8 @@ function migrate(db) {
   // multi-device: every session belongs to the device that opened it, so one device can be
   // signed out without touching the till next to it
   if (!cols('sessions').includes('device_id')) db.exec('ALTER TABLE sessions ADD COLUMN device_id INTEGER');
+  // a menu is shared until a branch needs its own prices: NULL means every branch
+  if (!cols('items').includes('branch_id')) db.exec('ALTER TABLE items ADD COLUMN branch_id INTEGER');
   if (cols('online_orders').length && !cols('online_orders').includes('relay_id')) db.exec('ALTER TABLE online_orders ADD COLUMN relay_id TEXT');
   if (cols('online_orders').length && !cols('online_orders').includes('pushed_progress')) db.exec('ALTER TABLE online_orders ADD COLUMN pushed_progress TEXT');
   // the built-in kitchen role gains the inventory screen so the kitchen can knock off what it

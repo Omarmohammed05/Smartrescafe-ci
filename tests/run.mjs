@@ -1339,6 +1339,10 @@ const { relayOrderSuite, collectSuite } = await import('./relay-orders.mjs');
 await relayOrderSuite({ eq, check });
 await collectSuite({ eq, check });
 
+// ------------------------------------------------------------------ more than one branch
+const { branchSuite } = await import('./branches.mjs');
+await branchSuite({ call, tok, eq, check });
+
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });
 

@@ -23,6 +23,7 @@ setSetting(r.db, 'notifications', true);
 setSetting(r.db, 'online_public_base', 'https://smartrescafe.pages.dev');
 // the shop has to look set up, otherwise the first-run screen takes over instead of settings
 setSetting(r.db, 'restaurant_name', 'كافيه ريزيدنس');
+setSetting(r.db, 'profile_done', true);
 setSetting(r.db, 'phone', '01097860960');
 setSetting(r.db, 'address', 'القاهرة');
 
@@ -63,6 +64,10 @@ await connect();
 await send('Page.enable');
 await send('Runtime.enable');
 await send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 900, deviceScaleFactor: 2, mobile: false });
+await fetch(`http://127.0.0.1:${PORT}/api/branches`, {
+  method: 'POST', headers: { 'content-type': 'application/json', 'x-token': login.token },
+  body: JSON.stringify({ name: 'فرع المعادي', phone: '01000000000', address: 'المعادي' }),
+});
 await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${login.token}#/settings` });
 await sleep(3000);
 const tabInfo = await send('Runtime.evaluate', { expression: `(() => {
@@ -77,6 +82,17 @@ console.log('page:', txt.result && txt.result.result && txt.result.result.value)
 await sleep(2500);
 await shot('65-settings-online-switches');
 
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${login.token}#/home` });
+await sleep(2600);
+await shot('67-branch-switcher');
+await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/?t=${login.token}#/settings` });
+await sleep(2400);
+for (let i = 0; i < 3; i++) {
+  const r = await send('Runtime.evaluate', { expression: `(() => { const b=[...document.querySelectorAll('[data-tab]')].find(x=>x.dataset.tab==='online'); if(b) b.click(); return document.querySelector('.panel h3') ? document.querySelector('.panel h3').textContent : ''; })()`, awaitPromise: true, returnByValue: true });
+  console.log('tab click', i, r.result && r.result.result && r.result.result.value);
+  await sleep(1800);
+}
+await shot('65-settings-online-switches');
 await send('Emulation.setDeviceMetricsOverride', { width: 420, height: 620, deviceScaleFactor: 2, mobile: true });
 await send('Page.navigate', { url: `http://127.0.0.1:${PORT}/card` });
 await sleep(2000);

@@ -341,7 +341,9 @@ function shell(contentHtml, activeHref) {
       <button class="btn ghost" data-act="logout" style="padding:5px 10px">خروج</button>
     </div>
     <aside class="sidebar">
-      <div class="shop">${S.boot.settings.logo_data ? `<img src="${S.boot.settings.logo_data}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;display:block;margin-bottom:6px">` : ''}<b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span class="ltr">${esc(S.boot.settings.restaurant_phone || '')}</span></div>
+      <div class="shop">${S.boot.settings.logo_data ? `<img src="${S.boot.settings.logo_data}" alt="" style="width:36px;height:36px;border-radius:9px;object-fit:cover;display:block;margin-bottom:6px">` : ''}<b>${esc(S.boot.settings.restaurant_name || 'Smart ResCafe')}</b><span class="ltr">${esc(S.boot.settings.restaurant_phone || '')}</span>
+        ${(S.boot.branches || []).length > 1 ? `<select class="branch-pick" title="الفرع الحالي">${S.boot.branches.filter((b) => b.active).map((b) => `<option value="${b.id}" ${S.boot.branch && S.boot.branch.id === b.id ? 'selected' : ''}>${esc(b.name)}</option>`).join('')}</select>` : `<span class="branch-name">${esc((S.boot.branch || {}).name || '')}</span>`}
+      </div>
       <nav>${sidebarItems().map((i) => `<a href="${i.href}" class="${i.href === activeHref ? 'active' : ''} ${i.soon ? 'locked' : ''}">${i.icon}<span>${i.label}</span>${i.soon ? `<span class="badge">${i.soon}</span>` : ''}</a>`).join('')}</nav>
     </aside>
     <div class="rail">
@@ -2236,36 +2238,6 @@ async function screenSettings(tab) {
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
   let body = '';
-  if (tab === 'online') {
-    const on = (k) => (s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true');
-    const sw = (k, title, note) => `<div class="form-row" style="display:flex;align-items:center;gap:10px">
-        <label style="flex:1">${title}<br><small style="color:var(--muted)">${note}</small></label>
-        <button class="btn ${on(k) ? 'green' : 'ghost'}" data-switch="${k}">${on(k) ? 'مفتوح' : 'مقفول'}</button>
-      </div>`;
-    const link = s.online_public_url || (s.online_token ? ('/m/' + s.online_token) : '');
-    body = `<div class="grid2">
-      <div class="panel"><h3>مفتاح كل خدمة</h3><div style="padding:12px">
-        ${sw('online_ordering', 'الطلب الأونلاين', 'المنيو بكود QR والأوردرات من موبايل العميل')}
-        ${sw('remote_access', 'الوصول من برّه', 'فتح البرنامج والمتابعة من خارج شبكة المحل')}
-        ${sw('notifications', 'التنبيهات', 'تنبيه داخل البرنامج لما ييجي طلب أونلاين')}
-      </div></div>
-      <div class="panel"><h3>لينك المنيو</h3><div style="padding:12px">
-        <p style="color:var(--muted);font-size:14px">العميل يفتح اللينك ده على موبايله، أو تمسحه من كود QR على الطاولة.</p>
-        <div class="form-row"><label>اللينك</label><input dir="ltr" readonly value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
-        <div style="display:flex;gap:8px;margin-top:8px">
-          <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
-          <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
-        </div>
-        <div style="text-align:center;margin-top:12px">
-          <img id="menu-qr" src="/api/online/qr.svg?scale=6" alt="كود QR للمنيو" style="width:190px;height:190px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px">
-        </div>
-        <div style="display:flex;gap:8px;margin-top:10px;justify-content:center">
-          <button class="btn ghost" data-act="print-card">اطبع بطاقة الطاولة</button>
-        </div>
-        <p style="color:var(--muted);font-size:13px;margin-top:10px">الكود ده بيوصّل العميل للمنيو على طول. اطبعه على بطاقة الطاولة أو على الفاتورة.</p>
-      </div></div>
-    </div>`;
-  }
   if (tab === 'profile') {
     body = `<div class="grid2">
       <div class="panel"><h3>البيانات الأساسية</h3><div style="padding:12px">${profileFields(s)}</div></div>
@@ -2364,6 +2336,35 @@ async function screenSettings(tab) {
         <div style="display:flex;gap:6px;margin-top:8px"><button class="btn green" data-act="activate">تفعيل</button></div>
         <div id="lic-msg" style="margin-top:8px"></div>
       </div></div></div>`;
+  } else if (tab === 'online') {
+    const on = (k) => (s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true');
+    const sw = (k, title, note) => `<div class="form-row" style="display:flex;align-items:center;gap:10px">
+        <label style="flex:1">${title}<br><small style="color:var(--muted)">${note}</small></label>
+        <button class="btn ${on(k) ? 'green' : 'ghost'}" data-switch="${k}">${on(k) ? 'مفتوح' : 'مقفول'}</button>
+      </div>`;
+    const link = s.online_public_url || (s.online_token ? ('/m/' + s.online_token) : '');
+    body = `<div class="grid2">
+      <div class="panel"><h3>مفتاح كل خدمة</h3><div style="padding:12px">
+        ${sw('online_ordering', 'الطلب الأونلاين', 'المنيو بكود QR والأوردرات من موبايل العميل')}
+        ${sw('remote_access', 'الوصول من برّه', 'فتح البرنامج والمتابعة من خارج شبكة المحل')}
+        ${sw('notifications', 'التنبيهات', 'تنبيه داخل البرنامج لما ييجي طلب أونلاين')}
+      </div></div>
+      <div class="panel"><h3>لينك المنيو</h3><div style="padding:12px">
+        <p style="color:var(--muted);font-size:14px">العميل يفتح اللينك ده على موبايله، أو تمسحه من كود QR على الطاولة.</p>
+        <div class="form-row"><label>اللينك</label><input dir="ltr" readonly value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
+          <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
+        </div>
+        <div style="text-align:center;margin-top:12px">
+          <img id="menu-qr" src="/api/online/qr.svg?scale=6" alt="كود QR للمنيو" style="width:190px;height:190px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px">
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;justify-content:center">
+          <button class="btn ghost" data-act="print-card">اطبع بطاقة الطاولة</button>
+        </div>
+        <p style="color:var(--muted);font-size:13px;margin-top:10px">الكود ده بيوصّل العميل للمنيو على طول. اطبعه على بطاقة الطاولة أو على الفاتورة.</p>
+      </div></div>
+    </div>`;
   } else {
     body = `<div class="grid2">
       <div class="panel"><h3>النسخ الاحتياطي</h3>
@@ -2383,6 +2384,15 @@ async function screenSettings(tab) {
     ${tab === 'backup' ? `<button class="btn ghost" data-act="backup">${ICON.buy} نسخة احتياطية</button>` : ''}</div>
   <div class="page">${bar}${body}</div>`;
   mountShell(html, '#/settings');
+  const branchPick = document.querySelector('.branch-pick');
+  if (branchPick) branchPick.onchange = async () => {
+    try {
+      await api('/branch/switch', { method: 'POST', body: { id: Number(branchPick.value) } });
+      S.boot = await api('/boot');
+      toast('الفرع: ' + ((S.boot.branch || {}).name || ''));
+      go(location.hash || '#/home');
+    } catch (e) { toast(e.message, true); }
+  };
   document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => screenSettings(b.dataset.tab));
   document.querySelectorAll('[data-switch]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.switch;

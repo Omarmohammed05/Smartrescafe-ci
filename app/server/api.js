@@ -45,6 +45,7 @@ function permFor(method, p) {
   if (p.startsWith('/api/audit')) return 'settings';
   if (p.startsWith('/api/dashboard-phone')) return 'settings';
   if (p.startsWith('/api/remote')) return 'settings';
+  if (p.startsWith('/api/branch')) return 'settings';
   if (p === '/api/pair' || p === '/pair') return null;
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
@@ -721,6 +722,41 @@ function createServer(opts = {}) {
         return json(res, 200, { ok: true });
       }
 
+      // ---- more than one branch on one account
+      if (p === '/api/branches' && req.method === 'GET') {
+        const branches = require('../core/branches');
+        branches.ensureDefault(db);
+        return json(res, 200, { branches: branches.all(db), current: branches.current(db) });
+      }
+      if (p === '/api/branches' && req.method === 'POST') {
+        const branches = require('../core/branches');
+        const b = await readBody(req);
+        try {
+          const row = branches.create(db, b);
+          audit(db, user.id, 'branch_create', 'branch', row.id, { name: row.name });
+          return json(res, 200, { branch: row });
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      const branchMatch = p.match(/^\/api\/branches\/(\d+)$/);
+      if (branchMatch && req.method === 'PATCH') {
+        const branches = require('../core/branches');
+        const b = await readBody(req);
+        try {
+          const row = branches.update(db, Number(branchMatch[1]), b);
+          audit(db, user.id, 'branch_update', 'branch', row.id, b);
+          return json(res, 200, { branch: row });
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/branch/switch' && req.method === 'POST') {
+        const branches = require('../core/branches');
+        const b = await readBody(req);
+        try {
+          const row = branches.setCurrent(db, Number(b.id));
+          db.prepare('UPDATE users SET branch_id=? WHERE id=?').run(row.id, user.id);
+          return json(res, 200, { branch: row });
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+
       if (p === '/api/boot' && req.method === 'GET') {
         const printers = db.prepare('SELECT * FROM printers WHERE active=1 ORDER BY is_default DESC, id').all();
         return json(res, 200, {
@@ -730,6 +766,7 @@ function createServer(opts = {}) {
           })),
           printers,
           branch: db.prepare('SELECT * FROM branches WHERE id=?').get(user.branch_id) || db.prepare('SELECT * FROM branches LIMIT 1').get(),
+          branches: require('../core/branches').all(db),
           shift: db.prepare("SELECT * FROM shifts WHERE user_id=? AND status='open' ORDER BY id DESC LIMIT 1").get(user.id) || null,
           shifts: db.prepare(`SELECT s.*, u.name user_name FROM shifts s LEFT JOIN users u ON u.id=s.user_id
             ORDER BY s.id DESC LIMIT 10`).all(),
@@ -751,7 +788,8 @@ function createServer(opts = {}) {
 
       if (p === '/api/menu' && req.method === 'GET') {
         const cats = db.prepare('SELECT * FROM categories WHERE active=1 ORDER BY sort, id').all();
-        const items = db.prepare('SELECT * FROM items WHERE active=1 ORDER BY sort, id').all();
+        const items = db.prepare(`SELECT * FROM items WHERE active=1
+          AND (branch_id IS NULL OR branch_id=?) ORDER BY sort, id`).all(user.branch_id || null);
         const groups = db.prepare('SELECT * FROM modifier_groups').all();
         const mods = db.prepare('SELECT * FROM modifiers ORDER BY sort, id').all();
         return json(res, 200, {
@@ -1178,10 +1216,12 @@ function createServer(opts = {}) {
       if (p === '/api/items' && req.method === 'POST') {
         const b = await readBody(req);
         if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
-        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort,min_qty)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
+        // branch_id left empty means the item belongs to every branch, which is how a shop with
+        // one menu keeps working; a branch id makes it that branch's own item and price
+        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort,min_qty,branch_id)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
           Number(b.price || 0), Number(b.cost || 0), b.tax_rate ?? null, b.unit || 'حبة', b.kitchen_printer_id || null, b.notes || null, b.sort || 0,
-          Number(b.min_qty || 0)).lastInsertRowid;
+          Number(b.min_qty || 0), b.branch_id ? Number(b.branch_id) : null).lastInsertRowid;
         audit(db, user.id, 'item_create', 'item', id, b);
         return json(res, 200, { item: db.prepare('SELECT * FROM items WHERE id=?').get(id) });
       }
@@ -1680,29 +1720,47 @@ function createServer(opts = {}) {
       if (p === '/api/dashboard' && req.method === 'GET') {
         const day = nowLocal().slice(0, 10);
         const from = day + ' 00:00:00', to = day + ' 23:59:59';
+        const branches = require('../core/branches');
+        const scope = branches.scope(db, url.searchParams.get('branch'));
         const one = (sql, ...a) => db.prepare(sql).get(...a).c || 0;
         const sum = (sql, ...a) => r2(db.prepare(sql).get(...a).s || 0);
-        const openShift = db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get();
+        const bArg = scope.all ? [] : [scope.branchId];
+        const bAnd = scope.all ? '' : ' AND branch_id=?';
+        const payAnd = scope.all ? '' : ' AND p.order_id IN (SELECT id FROM orders WHERE branch_id=?)';
+        const openShift = scope.all
+          ? db.prepare("SELECT * FROM shifts WHERE status='open' ORDER BY id DESC LIMIT 1").get()
+          : db.prepare("SELECT * FROM shifts WHERE status='open' AND branch_id=? ORDER BY id DESC LIMIT 1").get(scope.branchId);
+        const perBranch = branches.active(db).map((b) => ({
+          id: b.id, name: b.name,
+          open: db.prepare("SELECT COUNT(*) c FROM orders WHERE status='open' AND branch_id=?").get(b.id).c,
+          sales: r2(db.prepare("SELECT COALESCE(SUM(total),0) s FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ? AND branch_id=?").get(from, to, b.id).s),
+          shift: db.prepare("SELECT id,opened_at,opening_cash FROM shifts WHERE status='open' AND branch_id=? ORDER BY id DESC LIMIT 1").get(b.id) || null,
+        }));
         return json(res, 200, {
           day,
+          scope: scope.all ? 'all' : 'branch',
+          branch: scope.branch,
+          branches: perBranch,
           counts: {
-            unpaid: one("SELECT COUNT(*) c FROM orders WHERE status='open'"),
-            pending: one("SELECT COUNT(*) c FROM orders WHERE status='held'"),
-            deleted: one("SELECT COUNT(*) c FROM orders WHERE status='void' AND created_at BETWEEN ? AND ?", from, to),
+            unpaid: one("SELECT COUNT(*) c FROM orders WHERE status='open'" + bAnd, ...bArg),
+            pending: one("SELECT COUNT(*) c FROM orders WHERE status='held'" + bAnd, ...bArg),
+            deleted: one("SELECT COUNT(*) c FROM orders WHERE status='void' AND created_at BETWEEN ? AND ?" + bAnd, from, to, ...bArg),
             complaints: one("SELECT COUNT(*) c FROM complaints WHERE status='open'"),
             new_customers: one("SELECT COUNT(*) c FROM customers WHERE substr(created_at,1,10)=?", day),
             riders: one(`SELECT COUNT(*) c FROM drivers d WHERE d.active=1 AND NOT EXISTS (
               SELECT 1 FROM orders o WHERE o.driver_id=d.id AND o.status IN ('open','held'))`),
           },
           today: {
-            sales: sum("SELECT COALESCE(SUM(total),0) s FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?", from, to),
-            cash: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='cash' AND p.created_at BETWEEN ? AND ?", from, to),
-            credit: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='credit' AND p.created_at BETWEEN ? AND ?", from, to),
+            sales: sum("SELECT COALESCE(SUM(total),0) s FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?" + bAnd, from, to, ...bArg),
+            cash: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='cash' AND p.created_at BETWEEN ? AND ?" + payAnd, from, to, ...bArg),
+            credit: sum("SELECT COALESCE(SUM(p.amount),0) s FROM payments p WHERE p.method='credit' AND p.created_at BETWEEN ? AND ?" + payAnd, from, to, ...bArg),
             credit_settled: sum("SELECT COALESCE(SUM(-m.amount),0) s FROM customer_moves m WHERE m.kind='credit' AND m.amount<0 AND m.at BETWEEN ? AND ?", from, to),
+            // purchases and expenses carry no branch column yet, so they stay shop-wide until
+            // they do: better an honest shop-wide figure than one that pretends to be per branch
             purchases: sum("SELECT COALESCE(SUM(total),0) s FROM purchases WHERE at BETWEEN ? AND ?", from, to),
             expenses: sum("SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE at BETWEEN ? AND ?", from, to),
-            orders: one("SELECT COUNT(*) c FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?", from, to),
-            shifts_closed: one("SELECT COUNT(*) c FROM shifts WHERE status='closed' AND closed_at BETWEEN ? AND ?", from, to),
+            orders: one("SELECT COUNT(*) c FROM orders WHERE status='paid' AND closed_at BETWEEN ? AND ?" + bAnd, from, to, ...bArg),
+            shifts_closed: one("SELECT COUNT(*) c FROM shifts WHERE status='closed' AND closed_at BETWEEN ? AND ?" + bAnd, from, to, ...bArg),
             shift_open: openShift ? { id: openShift.id, at: openShift.opened_at, opening_cash: Number(openShift.opening_cash) } : null,
           },
         });
