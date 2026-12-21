@@ -11,6 +11,10 @@ const TYPE_AR = { dine_in: 'صالة', takeaway: 'تيك أواي', delivery: '�
 const PAY_AR = { cash: 'كاش', card: 'فيزا', wallet: 'محفظة', credit: 'آجل', points: 'نقاط' };
 
 function buildReceiptModel(db, orderId, opts = {}) {
+  // a kitchen ticket carries no money unless the shop asks for it: prices on the line and the
+  // total belong on the customer's receipt, not on the paper the cook reads
+  const kitchen = (opts.kind || 'receipt') === 'kitchen';
+  const showMoney = !kitchen || Boolean(getSetting(db, 'kitchen_show_prices', false));
   const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
   if (!order) throw new Error('الطلب مش موجود');
   const items = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void' ORDER BY id").all(orderId);
@@ -21,17 +25,18 @@ function buildReceiptModel(db, orderId, opts = {}) {
   const driver = order.driver_id ? db.prepare('SELECT name,phone FROM drivers WHERE id=?').get(order.driver_id) : null;
 
   const totals = [];
-  totals.push({ label: 'إجمالي الأصناف', value: money(order.subtotal) });
-  if (order.discount) totals.push({ label: 'الخصم', value: '-' + money(order.discount) });
-  if (order.service_total) totals.push({ label: `خدمة ${order.service_rate}%`, value: money(order.service_total) });
-  if (order.tax_total) totals.push({ label: `ضريبة ${order.tax_rate}%`, value: money(order.tax_total) });
-  if (order.delivery_fee) totals.push({ label: 'توصيل', value: money(order.delivery_fee) });
-  totals.push({ label: 'الإجمالي', value: money(order.total), bold: true, big: true });
-  for (const p of payments) totals.push({ label: PAY_AR[p.method] || p.method, value: money(p.amount) });
-  if (order.change_due) totals.push({ label: 'الباقي', value: money(order.change_due) });
+  if (showMoney) totals.push({ label: 'إجمالي الأصناف', value: money(order.subtotal) });
+  if (showMoney) if (order.discount) totals.push({ label: 'الخصم', value: '-' + money(order.discount) });
+  if (showMoney) if (order.service_total) totals.push({ label: `خدمة ${order.service_rate}%`, value: money(order.service_total) });
+  if (showMoney) if (order.tax_total) totals.push({ label: `ضريبة ${order.tax_rate}%`, value: money(order.tax_total) });
+  if (showMoney) if (order.delivery_fee) totals.push({ label: 'توصيل', value: money(order.delivery_fee) });
+  if (showMoney) totals.push({ label: 'الإجمالي', value: money(order.total), bold: true, big: true });
+  if (showMoney) for (const p of payments) totals.push({ label: PAY_AR[p.method] || p.method, value: money(p.amount) });
+  if (showMoney && order.change_due) totals.push({ label: 'الباقي', value: money(order.change_due) });
 
   return {
     kind: opts.kind || 'receipt',
+    noMoney: !showMoney,
     shop: {
       name: getSetting(db, 'restaurant_name', 'Smart ResCafe'),
       address: getSetting(db, 'restaurant_address', ''),
@@ -46,16 +51,16 @@ function buildReceiptModel(db, orderId, opts = {}) {
       { key: 'date', label: 'التاريخ', value: (order.closed_at || order.created_at || '').replace('T', ' ').slice(0, 16) },
       { key: 'type', label: 'النوع', value: TYPE_AR[order.type] || order.type },
       ...(table && getSetting(db, 'receipt_show_table', true) ? [{ key: 'table', label: 'الطاولة', value: table.name }] : []),
-      ...(order.guests > 1 ? [{ key: 'guests', label: 'أفراد', value: String(order.guests) }] : []),
+      ...(order.guests > 1 && showMoney ? [{ key: 'guests', label: 'أفراد', value: String(order.guests) }] : []),
       ...(waiter ? [{ key: 'waiter', label: 'ويتر', value: waiter.name }] : []),
       ...(driver && getSetting(db, 'receipt_show_driver', true) ? [{ key: 'driver', label: 'درايفر', value: driver.name + (driver.phone ? ' · ' + driver.phone : '') }] : []),
       ...(order.delivery_address ? [{ key: 'address', label: 'العنوان', value: order.delivery_address }] : []),
-      ...(cashier && getSetting(db, 'receipt_show_cashier', true) ? [{ key: 'cashier', label: 'كاشير', value: cashier.name }] : []),
+      ...(cashier && showMoney && getSetting(db, 'receipt_show_cashier', true) ? [{ key: 'cashier', label: 'كاشير', value: cashier.name }] : []),
     ],
     items: items.map((it) => ({
       qty: it.qty, name: it.name,
       modifiers: it.modifiers ? JSON.parse(it.modifiers) : [],
-      unit: money(it.unit_price), total: money(it.line_total), notes: it.notes || '',
+      unit: showMoney ? money(it.unit_price) : '', total: showMoney ? money(it.line_total) : '', notes: it.notes || '',
     })),
     totals,
     currency: getSetting(db, 'currency', 'ج.م'),
@@ -104,7 +109,7 @@ function toText(model, width = 48, design) {
       for (const t of model.totals) L.push(padLine(t.label, t.value, width));
       rule();
     }
-    if (line.id === 'footer' && model.shop.footer) L.push(line.align === 'center' ? centerLine(model.shop.footer, width) : model.shop.footer);
+    if (line.id === 'footer' && model.shop.footer && !model.noMoney) L.push(line.align === 'center' ? centerLine(model.shop.footer, width) : model.shop.footer);
     if (line.id === 'uuid' && model.uuid) L.push('ETA: ' + model.uuid);
   }
   return L;
@@ -135,8 +140,7 @@ function toHtml(model, opts = {}) {
     <div class="ln">
       <span class="q">${esc(it.qty)}</span>
       <span class="n">${esc(it.name)}${it.modifiers.length ? `<i>${it.modifiers.map((m) => esc(m.name || m)).join(' + ')}</i>` : ''}${it.notes ? `<u>${esc(it.notes)}</u>` : ''}</span>
-      <span class="p">${esc(it.unit)}</span>
-      <span class="t">${esc(it.total)}</span>
+      ${model.noMoney ? '' : `<span class="p">${esc(it.unit)}</span><span class="t">${esc(it.total)}</span>`}
     </div>`).join('');
   // Any Latin digit run (a phone, a tax number, a date) gets its own LTR box: inside the
   // RTL receipt a plain "0100 555 7788" would print as "7788 555 0100".
@@ -191,10 +195,10 @@ function toHtml(model, opts = {}) {
     tax: (l) => (model.shop.taxNumber ? `<p class="sub" style="${st(l)}">س.ت ${num(model.shop.taxNumber)}</p>` : ''),
     meta: (l) => (meta ? `<hr><div style="${st(l)}">${meta}</div><hr>` : ''),
     items: (l) => `<div style="${st(l)}">
-      <div class="hd"><span class="q">كمية</span><span class="n">الصنف</span><span class="p">السعر</span><span class="t">الإجمالي</span></div>
+      <div class="hd"><span class="q">كمية</span><span class="n">الصنف</span>${model.noMoney ? '' : '<span class="p">السعر</span><span class="t">الإجمالي</span>'}</div>
       ${rows}<hr></div>`,
-    totals: (l) => `<div style="${st(l)}">${totals}<hr></div>`,
-    footer: (l) => (model.shop.footer ? `<div class="foot" style="${st(l)}">${esc(model.shop.footer)}</div>` : ''),
+    totals: (l) => (model.noMoney ? '' : `<div style="${st(l)}">${totals}<hr></div>`),
+    footer: (l) => (model.shop.footer && !model.noMoney ? `<div class="foot" style="${st(l)}">${esc(model.shop.footer)}</div>` : ''),
     uuid: (l) => (model.uuid ? `<div class="uuid">${esc(model.uuid)}</div>` : ''),
   })}
 </body></html>`;

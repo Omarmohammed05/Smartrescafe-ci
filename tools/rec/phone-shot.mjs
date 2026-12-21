@@ -1,6 +1,6 @@
 import { spawn, execSync } from 'node:child_process';
 import { startScreen, stopScreen, sleep, x } from './recorder.mjs';
-const BIN = '/downloads/smartrescafe/dist/linux-unpacked/smartrescafe';
+const BIN = process.env.BIN || '/tmp/art/squashfs-root/smartrescafe';
 const { prof } = await startScreen();
 const app = spawn(BIN, ['--no-sandbox'], { env: { ...process.env, DISPLAY: ':99', SRCF_DATA: '/tmp/blocks-data' }, stdio: 'ignore' });
 await sleep(9000);

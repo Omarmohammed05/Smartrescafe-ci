@@ -399,9 +399,27 @@ async function collectOnce(db, opts = {}) {
 }
 
 let collector = null;
+// The relay only knows a shop once something registers it. Registering the branch token is the
+// cheapest path, so it happens at start-up: without it the assistant answers «مش مسموح» on a
+// perfectly good licence, which reads to a shop as a broken assistant.
+async function ensureShopRegistered(db) {
+  const url = relayUrl(db);
+  if (!url) return { ok: false, skipped: 'no relay' };
+  if (getSetting(db, 'shop_registered_at', null)) return { ok: true, skipped: 'registered' };
+  try {
+    const r = await registerBranch(db);
+    setSetting(db, 'shop_registered_at', nowLocal());
+    return { ok: true, token: r && r.token };
+  } catch (e) {
+    setSetting(db, 'shop_register_error', e.message);
+    return { ok: false, error: e.message };
+  }
+}
+
 function start(db, opts = {}) {
   if (collector) return collector;
   ensurePublicLink(db).catch(() => {});
+  ensureShopRegistered(db).catch(() => {});
   collector = setInterval(() => { collectOnce(db, opts).catch(() => {}); }, opts.everyMs || 5000);
   if (collector.unref) collector.unref();
   return collector;
@@ -410,6 +428,6 @@ function stop() { if (collector) { clearInterval(collector); collector = null; }
 
 module.exports = {
   featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
-  registerBranch, progressOf, collectOnce, start, stop, relayUrl,
+  registerBranch, ensureShopRegistered, progressOf, collectOnce, start, stop, relayUrl,
   menuBase, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
 };

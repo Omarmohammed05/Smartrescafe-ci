@@ -11,6 +11,10 @@ const DIR = '/tmp/blocks-data';
 fs.mkdirSync(DIR, { recursive: true });
 fs.rmSync(`${DIR}/smartrescafe.db`, { force: true });
 fs.copyFileSync(SRC, `${DIR}/smartrescafe.db`);
+// the demo day is still in write-ahead log form when it is built, so carry the log with it
+for (const ext of ['-wal', '-shm']) {
+  try { fs.copyFileSync(SRC + ext, `${DIR}/smartrescafe.db` + ext); } catch {}
+}
 
 const db = new Database(`${DIR}/smartrescafe.db`);
 const items = db.prepare('SELECT id, name, unit, cost FROM stock_items ORDER BY id LIMIT 4').all();

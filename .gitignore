@@ -11,3 +11,12 @@ shots/
 vendor/vendor-private.pem
 
 .DS_Store
+
+# recording and site assets stay out of the repo
+clips/
+logos/
+phone/
+site-full/
+site-new/
+site-redesign/
+branch-worker/.wrangler/

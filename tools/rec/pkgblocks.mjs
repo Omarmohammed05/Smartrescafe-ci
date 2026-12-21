@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { spawn, execSync } from 'node:child_process';
 import { Rec, startScreen, stopScreen, sleep, x, W, H } from './recorder.mjs';
 
-const BIN = '/downloads/smartrescafe/dist/linux-unpacked/smartrescafe';
+const BIN = process.env.BIN || '/downloads/smartrescafe/dist/linux-unpacked/smartrescafe';
 const DATA = '/tmp/blocks-data';
 const PORT = 9340;
 const OUT = '/downloads/blocks';
@@ -77,8 +77,8 @@ if (process.env.PROBE) {
   process.exit(0);
 }
 const B = JSON.parse(fs.readFileSync('/downloads/smartrescafe/tools/rec/blocks.json', 'utf8'));
-const want = (process.env.BLOCKS || '').split(',').filter(Boolean).map(Number);
-const list = want.length ? want : Object.keys(B).map(Number).sort((a, b) => a - b);
+const want = (process.env.BLOCKS || '').split(',').filter(Boolean);
+const list = want.length ? want : Object.keys(B).sort((a, b) => Number(a) - Number(b));
 const manifest = [];
 for (const n of list) {
   const b = B[n];

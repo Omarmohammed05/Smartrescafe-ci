@@ -2225,6 +2225,12 @@ async function screenProfile(firstRun) {
           <option value="1" ${s.receipt_show_logo ? 'selected' : ''}>أيوه</option>
           <option value="0" ${s.receipt_show_logo ? '' : 'selected'}>لأ</option>
         </select></div>
+      <div class="form-row" style="margin-top:10px"><label>الأسعار على تذكرة المطبخ</label>
+        <select data-s2="kitchen_show_prices">
+          <option value="1" ${s.kitchen_show_prices ? 'selected' : ''}>تظهر</option>
+          <option value="0" ${s.kitchen_show_prices ? '' : 'selected'}>مش بتظهر</option>
+        </select></div>
+      <p style="color:#6B7280;font-size:11.5px;margin:6px 0 0">تذكرة المطبخ بتطلع بالأصناف والكمية والطاولة والويتر والوقت. لو حابب الأسعار تظهر عليها كمان، اختار «تظهر».</p>
     </div></div>
   </div></div>`;
   mountShell(html, firstRun ? null : '#/settings');
@@ -2244,6 +2250,8 @@ async function screenProfile(firstRun) {
     const body = readProfileForm();
     const sel = document.querySelector('[data-s2="receipt_show_logo"]');
     if (sel) body.receipt_show_logo = sel.value === '1';
+    const kp = document.querySelector('[data-s2="kitchen_show_prices"]');
+    if (kp) body.kitchen_show_prices = kp.value === '1';
     if (!body.restaurant_name || !body.restaurant_name.trim()) return toast('اسم المحل مطلوب', true);
     body.profile_done = true;
     await api('/settings', { method: 'PATCH', body });
@@ -2282,7 +2290,7 @@ async function screenSettings(tab) {
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
-  const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['ai', 'المساعد'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['branch', 'ربط الأجهزة'], ['ai', 'المساعد'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح', moved: 'منسوخة من جهاز تاني', released: 'الترخيص اتنقل' };
   let body = '';
@@ -2301,7 +2309,35 @@ async function screenSettings(tab) {
           ${f('tax_rate', 'الضريبة %', 'number')}${f('service_rate', 'الخدمة %', 'number')}
           ${f('loyalty_earn_per', 'كل كام جنيه = نقطة', 'number')}${f('loyalty_point_value', 'قيمة النقطة بالجنيه', 'number')}
         </div></div>
+        <div class="panel" style="margin-top:12px"><h3>تذكرة المطبخ</h3><div style="padding:12px">
+          <div class="kv"><span>الأسعار على تذكرة المطبخ<br><span style="color:var(--muted);font-size:12px">التذكرة بتطلع بالأصناف والكمية والطاولة والويتر والوقت</span></span>
+            <button class="btn ${s.kitchen_show_prices ? 'green' : 'ghost'}" data-switch="kitchen_show_prices" style="white-space:nowrap">${s.kitchen_show_prices ? 'بتظهر' : 'مش بتظهر'}</button></div>
+        </div></div>
       </div></div>`;
+  } else if (tab === 'branch') {
+    const br = await api('/branch');
+    body = `<div class="grid2">
+      <div class="panel"><h3>ربط الأجهزة على الإنترنت</h3><div style="padding:12px">
+        <p class="note">الجهاز الرئيسي بيفضل مفتوح وبيمسك قاعدة البيانات، وأي جهاز تاني في الفرع بيسأله من أي مكان عبر خدمة على كلاودفلير. اللي بيتبعت مشفّر بمفتاح الفرع، والخدمة نفسها مش بتقدر تقراه.</p>
+        <div class="kv"><span>الحالة</span><b style="color:${br.on ? '#2E9E5B' : '#B4242B'}">${br.on ? 'شغال' : 'مقفول'}</b></div>
+        <div class="kv"><span>الدور</span><b>${br.role === 'main' ? 'الجهاز الرئيسي' : 'جهاز فرعي'}</b></div>
+        <div class="form-row"><label>عنوان الخدمة</label><input id="branch-hub" dir="ltr" value="${esc(br.hub || 'https://smartrescafe-branch.gym-software.workers.dev')}"></div>
+        <div style="display:flex;gap:8px;margin-top:10px">
+          <button class="btn green" data-act="branch-on">${br.on ? 'تحديث' : 'تشغيل الربط'}</button>
+          ${br.on ? '<button class="btn ghost" data-act="branch-off">إيقاف</button>' : ''}
+        </div>
+      </div></div>
+      <div class="panel"><h3>تابلت الويتر</h3><div style="padding:12px">
+        ${br.waiter_url ? `<p class="note">الويتر بيفتح اللينك ده على التابلت مرة واحدة، بيدخل كود الفرع، وبعدها بيختار اسمه ويكتب الرقم السري.</p>
+          <div class="form-row"><label>لينك صفحة الويتر</label><input id="waiter-url" dir="ltr" readonly value="${esc(br.waiter_url)}"></div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <button class="btn green" data-act="copy-waiter">انسخ اللينك</button>
+            <button class="btn ghost" data-act="branch-code">كود ربط جديد</button>
+          </div>
+          <div style="text-align:center;margin-top:12px"><img src="/api/branch/qr.svg?v=${Date.now()}" alt="كود QR لصفحة الويتر" style="width:190px;height:190px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px"></div>
+          ${br.code ? `<div style="text-align:center;margin-top:10px"><div style="font-size:34px;font-weight:800;letter-spacing:8px;direction:ltr">${esc(br.code)}</div><p class="note" style="margin:6px 0 0">الكود صالح ١٠ دقايق ولمرة واحدة بس.</p></div>` : ''}`
+          : '<div class="empty">شغّل الربط الأول، وبعدها اللينك والكود هيظهروا هنا.</div>'}
+      </div></div></div>`;
   } else if (tab === 'dash') {
     const dp = await api('/dashboard-phone');
     const phones = dp.phones || [];
@@ -2481,13 +2517,38 @@ async function screenSettings(tab) {
     } catch (e) { toast(e.message, true); }
   };
   document.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => screenSettings(b.dataset.tab));
+  const bOn = document.querySelector('[data-act="branch-on"]');
+  if (bOn) bOn.onclick = async () => {
+    try {
+      const hub = (document.querySelector('#branch-hub') || {}).value || '';
+      await api('/branch/on', { method: 'POST', body: { hub } });
+      toast('الربط اتشغل');
+      screenSettings('branch');
+    } catch (e) { toast(e.message, true); }
+  };
+  const bOff = document.querySelector('[data-act="branch-off"]');
+  if (bOff) bOff.onclick = async () => {
+    try { await api('/branch/off', { method: 'POST' }); toast('الربط اتقفل'); screenSettings('branch'); }
+    catch (e) { toast(e.message, true); }
+  };
+  const bCode = document.querySelector('[data-act="branch-code"]');
+  if (bCode) bCode.onclick = async () => {
+    try { const r = await api('/branch/code', { method: 'POST' }); toast('الكود: ' + r.code); screenSettings('branch'); }
+    catch (e) { toast(e.message, true); }
+  };
+  const bCopy = document.querySelector('[data-act="copy-waiter"]');
+  if (bCopy) bCopy.onclick = async () => {
+    const el = document.querySelector('#waiter-url');
+    if (!el) return;
+    try { await navigator.clipboard.writeText(el.value); toast('اللينك اتنسخ'); } catch { el.select(); document.execCommand('copy'); toast('اللينك اتنسخ'); }
+  };
   document.querySelectorAll('[data-switch]').forEach((b) => b.onclick = async () => {
     const k = b.dataset.switch;
     const cur = s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true';
     try {
       await api('/settings', { method: 'PATCH', body: { [k]: !cur } });
       toast(!cur ? 'اتفتح' : 'اتقفل');
-      screenSettings('online');
+      screenSettings(tab);
     } catch (e) { toast(e.message, true); }
   });
   const paintMenuState = async () => {

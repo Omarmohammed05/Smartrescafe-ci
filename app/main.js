@@ -56,6 +56,14 @@ async function start() {
   // the online collector: publishes the menu and drains the customer's orders. A shop with no
   // internet must not notice it failing, so it is started and forgotten.
   try { const online = require('./core/online'); online.start(db); online.schedulePush(db); } catch (e) { /* offline is normal */ }
+  // the branch link: this device holds the database, so if it is the main one it keeps the
+  // outbound socket open for the branch's other devices. No internet just means no link.
+  try {
+    const bl = require('./core/branchlink');
+    if (getSetting(db, 'branch_link', false) && bl.state(db).role === 'main') {
+      bl.startMain(db, { port: lanPort, token: bl.internalToken(db) }).catch(() => {});
+    }
+  } catch (e) { /* offline is normal */ }
   lan.startBeacon({
     fingerprint: getSetting(db, 'device_fingerprint', ''), name: getSetting(db, 'device_name', 'الجهاز الرئيسي'),
     port: lanPort, branch: (db.prepare('SELECT name FROM branches LIMIT 1').get() || {}).name || '',
@@ -102,7 +110,14 @@ if (!app.requestSingleInstanceLock()) {
   // a restore changes the data under the running program, so the screen asks the shell to
   // start again instead of reloading a page that still holds old rows in memory
   ipcMain.handle('srcf:relaunch', () => { app.relaunch(); setTimeout(() => app.exit(0), 60); return true; });
-  app.whenReady().then(start).catch((e) => { dialog.showErrorBox('Smart ResCafe', e.message); app.quit(); });
+  // a start-up failure must leave a trace on disk: an error box on a headless machine just
+  // sits there, and the shop only sees a program that never opened
+  app.whenReady().then(start).catch((e) => {
+    try { fs.writeFileSync(path.join(dataDir(), 'startup-error.log'), String((e && e.stack) || e)); } catch {}
+    try { fs.writeFileSync(path.join(require('os').tmpdir(), 'smartrescafe-startup-error.log'), String((e && e.stack) || e)); } catch {}
+    dialog.showErrorBox('Smart ResCafe', e.message);
+    app.quit();
+  });
   app.on('window-all-closed', () => { if (server) server.close(); if (process.platform !== 'darwin') app.quit(); });
   // the public link exists only while the program is open: quitting kills the tunnel with it
   app.on('before-quit', () => { tunnel.stop(null); });

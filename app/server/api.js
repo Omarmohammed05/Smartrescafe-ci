@@ -425,6 +425,47 @@ function createServer(opts = {}) {
     if (p === '/api/online/state' && req.method === 'GET') {
       return json(res, 200, require('../core/online').menuState(db));
     }
+    // ---- devices of one branch, over the internet through the branch hub
+    if (p === '/api/branch' && req.method === 'GET') {
+      return json(res, 200, require('../core/branchlink').state(db));
+    }
+    if (p === '/api/branch/on' && req.method === 'POST') {
+      const b = await readBody(req);
+      if (b.hub) setSetting(db, 'branch_hub', String(b.hub).replace(/\/+$/, ''));
+      setSetting(db, 'branch_link', true);
+      const bl = require('../core/branchlink');
+      const st = bl.state(db);
+      if (st.role === 'main' && !st.connected) bl.startMain(db, { port: req.socket.localPort, token: bl.internalToken(db) }).catch(() => {});
+      return json(res, 200, bl.state(db));
+    }
+    // the waiter page lives on the hub; the shop's screen hands out this link and its QR
+    if (p === '/api/branch/qr.svg' && req.method === 'GET') {
+      const bl = require('../core/branchlink');
+      const st = bl.state(db);
+      if (!st.waiter_url) return json(res, 400, { error: 'مفيش عنوان للـ hub' });
+      res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+      return res.end(require('../core/qr').svg(st.waiter_url, { scale: 5, margin: 2 }));
+    }
+    if (p === '/api/branch/code' && req.method === 'POST') {
+      try { return json(res, 200, await require('../core/branchlink').newCode(db)); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/branch/pair' && req.method === 'POST') {
+      const b = await readBody(req);
+      try { return json(res, 200, await require('../core/branchlink').pair(db, { code: b.code })); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/branch/revoke' && req.method === 'POST') {
+      const b = await readBody(req);
+      try { return json(res, 200, await require('../core/branchlink').revoke(db, String(b.session || ''))); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/branch/off' && req.method === 'POST') {
+      const bl = require('../core/branchlink');
+      bl.stopMain(); bl.stopSecondary();
+      setSetting(db, 'branch_link', false);
+      return json(res, 200, bl.state(db));
+    }
     if (p === '/api/online/push' && req.method === 'POST') {
       try { return json(res, 200, await require('../core/online').pushMenu(db)); }
       catch (e) { return json(res, 400, { error: e.message }); }
