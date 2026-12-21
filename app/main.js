@@ -53,6 +53,9 @@ async function start() {
   if (!getSetting(db, 'device_fingerprint', '')) {
     setSetting(db, 'device_fingerprint', 'dev-' + require('node:crypto').randomBytes(6).toString('hex'));
   }
+  // the online collector: publishes the menu and drains the customer's orders. A shop with no
+  // internet must not notice it failing, so it is started and forgotten.
+  try { const online = require('./core/online'); online.start(db); online.schedulePush(db); } catch (e) { /* offline is normal */ }
   lan.startBeacon({
     fingerprint: getSetting(db, 'device_fingerprint', ''), name: getSetting(db, 'device_name', 'الجهاز الرئيسي'),
     port: lanPort, branch: (db.prepare('SELECT name FROM branches LIMIT 1').get() || {}).name || '',

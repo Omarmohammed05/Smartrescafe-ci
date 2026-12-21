@@ -2413,7 +2413,8 @@ async function screenSettings(tab) {
         <label style="flex:1">${title}<br><small style="color:var(--muted)">${note}</small></label>
         <button class="btn ${on(k) ? 'green' : 'ghost'}" data-switch="${k}">${on(k) ? 'مفتوح' : 'مقفول'}</button>
       </div>`;
-    const link = s.online_public_url || (s.online_token ? ('/m/' + s.online_token) : '');
+    const baseAddr = String(s.online_public_base || '').replace(/\/+$/, '');
+    const link = s.online_public_link || (baseAddr && s.online_token ? (baseAddr + '/m/' + s.online_token) : (s.online_token ? ('/m/' + s.online_token) : ''));
     body = `<div class="grid2">
       <div class="panel"><h3>مفتاح كل خدمة</h3><div style="padding:12px">
         ${sw('online_ordering', 'الطلب الأونلاين', 'المنيو بكود QR والأوردرات من موبايل العميل')}
@@ -2422,7 +2423,7 @@ async function screenSettings(tab) {
       </div></div>
       <div class="panel"><h3>لينك المنيو</h3><div style="padding:12px">
         <p style="color:var(--muted);font-size:14px">العميل يفتح اللينك ده على موبايله، أو تمسحه من كود QR على الطاولة.</p>
-        <div class="form-row"><label>اللينك</label><input dir="ltr" readonly value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
+        <div class="form-row"><label>اللينك</label><input id="menu-link" dir="ltr" readonly style="font-size:12px" value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
         <div style="display:flex;gap:8px;margin-top:8px">
           <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
           <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
@@ -2434,6 +2435,15 @@ async function screenSettings(tab) {
           <button class="btn ghost" data-act="print-card">اطبع بطاقة الطاولة</button>
         </div>
         <p style="color:var(--muted);font-size:13px;margin-top:10px">الكود ده بيوصّل العميل للمنيو على طول. اطبعه على بطاقة الطاولة أو على الفاتورة.</p>
+        <div id="menu-state" style="margin-top:12px;border-top:1px solid var(--line);padding-top:10px">
+          <div class="kv"><span>آخر نشر للمنيو</span><b>…</b></div>
+          <div class="kv"><span>آخر استلام للأوردرات</span><b>…</b></div>
+          <div class="kv"><span>أوردرات النهاردة</span><b>…</b></div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;justify-content:center;flex-wrap:wrap">
+          <button class="btn ghost" data-act="online-push">انشر المنيو دلوقتي</button>
+          <button class="btn ghost" data-act="online-test">اختبر العنوان</button>
+        </div>
       </div></div>
     </div>`;
   } else {
@@ -2480,10 +2490,49 @@ async function screenSettings(tab) {
       screenSettings('online');
     } catch (e) { toast(e.message, true); }
   });
+  const paintMenuState = async () => {
+    const box = document.querySelector('#menu-state');
+    if (!box) return;
+    try {
+      const st = await api('/online/state');
+      box.innerHTML = `<div class="kv"><span>العنوان</span><b class="ltr" style="font-size:11px">${esc(st.link || 'لسه ما اتحددش')}</b></div>
+        ${st.short_link_stale ? '<div class="note bad" style="margin:6px 0">اللينك القصير القديم بقى على منيو قديم بعد تغيير الكود — اضغط «اعمل لينك جديد» يعمل واحد جديد.</div>' : ''}
+        <div class="kv"><span>آخر نشر للمنيو</span><b>${esc(st.last_push || 'لسه')}</b></div>
+        ${st.last_push_error ? `<div class="kv"><span style="color:#D8232B">خطأ النشر</span><b style="color:#D8232B;font-size:11px">${esc(st.last_push_error)}</b></div>` : ''}
+        <div class="kv"><span>آخر استلام للأوردرات</span><b>${esc(st.last_drain || 'لسه')}</b></div>
+        ${st.last_drain_error ? `<div class="kv"><span style="color:#D8232B">خطأ الاستلام</span><b style="color:#D8232B;font-size:11px">${esc(st.last_drain_error)}</b></div>` : ''}
+        <div class="kv"><span>أوردرات النهاردة</span><b>${st.orders_today}</b></div>`;
+    } catch (e) { box.innerHTML = `<div style="color:#D8232B;font-size:12px">${esc(e.message)}</div>`; }
+  };
+  if (document.querySelector('#menu-state')) paintMenuState();
+  const pushBtn = document.querySelector('[data-act="online-push"]');
+  if (pushBtn) pushBtn.onclick = async () => {
+    pushBtn.disabled = true;
+    try { const r = await api('/online/push', { method: 'POST' }); toast('اتنشر: ' + (r.items || 0) + ' صنف'); }
+    catch (e) { toast(e.message, true); }
+    pushBtn.disabled = false;
+    paintMenuState();
+  };
+  const testBtn = document.querySelector('[data-act="online-test"]');
+  if (testBtn) testBtn.onclick = async () => {
+    testBtn.disabled = true;
+    try {
+      const r = await api('/online/test', { method: 'POST' });
+      if (r.ok) toast(`العنوان شغال: ${r.items} صنف${r.stale ? ' — بس المنيو قديم' : ''}`);
+      else toast('العنوان مش راد: ' + (r.error || ''), true);
+    } catch (e) { toast(e.message, true); }
+    testBtn.disabled = false;
+    paintMenuState();
+  };
   const copyBtn = document.querySelector('[data-act="copy-menu"]');
   if (copyBtn) copyBtn.onclick = async () => {
-    try { const r = await api('/online/link'); if (navigator.clipboard) await navigator.clipboard.writeText(r.url); toast('اتنسخ: ' + r.url); }
-    catch (e) { toast(e.message, true); }
+    try {
+      const field = document.querySelector('#menu-link');
+      const r = await api('/online/link');
+      const url = (field && field.value && field.value.startsWith('http')) ? field.value : r.url;
+      if (navigator.clipboard) await navigator.clipboard.writeText(url);
+      toast('اتنسخ: ' + url);
+    } catch (e) { toast(e.message, true); }
   };
   const printBtn = document.querySelector('[data-act="print-card"]');
   if (printBtn) printBtn.onclick = () => { window.open('/card', '_blank', 'width=520,height=720'); };

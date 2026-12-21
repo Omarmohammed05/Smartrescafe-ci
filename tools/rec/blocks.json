@@ -1,0 +1,87 @@
+{
+ "3": {
+  "hash": null,
+  "secs": 10,
+  "action": "async () => { await rec.js(`sessionStorage.clear(); location.hash=''; location.reload()`); await sleep(3500); const r = await rec.js(`(() => { const b=[...document.querySelectorAll('button')].find(e=>/كاشيرا/.test(e.innerText||'')); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 20, ms: 1000 }); await sleep(400); await rec.click(r.x, r.y); } await sleep(1000); await rec.type('3333', { delay: 260 }); await sleep(600); await rec.key('Return'); await sleep(2200); }"
+ },
+ "6": {
+  "hash": "#/menu",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('button')].find(e=>e.innerText.trim()==='صنف جديد'); if(!b) return null; const q=b.getBoundingClientRect(); b.click(); return {x:Math.round(q.left+q.width/2),y:Math.round(q.top+q.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 800 }); } await sleep(3200); await rec.js(`(() => { const i=[...document.querySelectorAll('input')].find(e=>e.offsetParent!==null); if(i) i.focus(); return !!i; })()`); await rec.type('كابتشينو دوبل'); await sleep(1500); const sv = await rec.js(`(() => { const b=[...document.querySelectorAll('button')].find(e=>/^(حفظ|إضافة|أضف|موافق|تم)/.test((e.innerText||'').trim())); if(!b) return null; const q=b.getBoundingClientRect(); return {x:Math.round(q.left+q.width/2),y:Math.round(q.top+q.height/2)}; })()`); if (sv) { await rec.move(sv.x, sv.y, { steps: 16, ms: 800 }); await sleep(400); await rec.click(sv.x, sv.y); } await sleep(2200); }"
+ },
+ "7": {
+  "hash": "#/buy",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('tr,div')].find(e=>(e.innerText||'').trim().startsWith('فراخ') && e.children.length<8); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 20, ms: 1000 }); await sleep(400); await rec.click(r.x, r.y); await sleep(1800); } await sleep(3200); }"
+ },
+ "9": {
+  "hash": "#/tables",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const t=[...document.querySelectorAll('div,button')].filter(e=>/طاولة|تراس|مشغول/.test(e.innerText||'') && e.getBoundingClientRect().width>70 && e.getBoundingClientRect().width<260); const el=t[0]; if(!el) return null; const b=el.getBoundingClientRect(); return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 22, ms: 1200 }); await sleep(500); x('xdotool click 3'); await sleep(1400); } const mi = await rec.js(`(() => { const b=[...document.querySelectorAll('*')].find(e=>(e.innerText||'').trim()==='فتح الطلب' && e.children.length===0); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (mi) { await rec.move(mi.x, mi.y, { steps: 18, ms: 900 }); await sleep(1600); } await sleep(2200); }"
+ },
+ "10": {
+  "hash": "#/orders",
+  "secs": 10,
+  "action": "async () => { const r = await rec.js(`(() => { const e=document.querySelector('[data-order]'); if(!e) return null; const q=e.getBoundingClientRect(); return {x:Math.round(q.left+q.width*0.5),y:Math.round(q.top+q.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 20, ms: 1000 }); await sleep(400); await rec.click(r.x, r.y); await sleep(2200); } await sleep(3000); }"
+ },
+ "11": {
+  "hash": "#/pos",
+  "secs": 12,
+  "action": "async () => { await sleep(1200); const s = await rec.js(`(() => { const i=[...document.querySelectorAll('input')].find(e=>e.offsetParent!==null); if(!i) return null; i.focus(); const r=i.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (s) { await rec.click(s.x, s.y); await rec.type('شاي', { delay: 130 }); await sleep(1200); await rec.key('Return'); await sleep(1400); } await rec.key('F4'); await sleep(2800); }"
+ },
+ "12": {
+  "hash": "#/kitchen",
+  "secs": 11,
+  "action": "async () => { await sleep(9500); }"
+ },
+ "13": {
+  "hash": "#/callcenter",
+  "secs": 10,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('button,a,div,span,td,tr')].find(e=>(e.innerText||'').trim()===\"\\u0637\\u0644\\u0628\" && e.offsetParent!==null); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 800 }); await sleep(300); await rec.click(r.x, r.y); } await sleep(2500); await sleep(2000); }"
+ },
+ "14": {
+  "hash": "#/reservations",
+  "secs": 9,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('tr,div')].find(e=>/\\d{2}:\\d{2}/.test(e.innerText||'') && e.children.length<10 && e.getBoundingClientRect().width>200); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width*0.5),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 900 }); await sleep(400); await rec.click(r.x, r.y); await sleep(2200); } await sleep(2500); }"
+ },
+ "15": {
+  "hash": "#/customers",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('tr,div')].find(e=>/أحمد سمير/.test(e.innerText||'') && e.children.length<10); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width*0.4),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 900 }); await sleep(400); await rec.click(r.x, r.y); await sleep(2400); } await sleep(3000); }"
+ },
+ "16": {
+  "hash": "#/home",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('[data-act=\"close-shift\"]')].find(e=>e.offsetParent!==null); if(!b) return null; const q=b.getBoundingClientRect(); b.click(); return {x:Math.round(q.left+q.width/2),y:Math.round(q.top+q.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 800 }); } await sleep(2000); await rec.js(`(() => { const i=[...document.querySelectorAll('input')].find(e=>e.offsetParent!==null); if(i) i.focus(); return !!i; })()`); await rec.type('780'); await sleep(2600); }"
+ },
+ "17": {
+  "hash": "#/home",
+  "secs": 9,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('[data-act=\"new-expense\"]')].find(e=>e.offsetParent!==null); if(!b) return null; const q=b.getBoundingClientRect(); b.click(); return {x:Math.round(q.left+q.width/2),y:Math.round(q.top+q.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 800 }); } await sleep(1800); await rec.js(`(() => { const i=[...document.querySelectorAll('input')].find(e=>e.offsetParent!==null); if(i) i.focus(); return !!i; })()`); await rec.type('كهربا'); await sleep(2400); }"
+ },
+ "18": {
+  "hash": "#/reports",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('button,a,div,span,td,tr')].find(e=>(e.innerText||'').trim()===\"\\u0663\\u0660 \\u064a\\u0648\\u0645\" && e.offsetParent!==null); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 18, ms: 800 }); await sleep(300); await rec.click(r.x, r.y); } await sleep(2200); const ex = await rec.js(`(() => { const b=[...document.querySelectorAll('button')].find(e=>/إكسل|تصدير/.test(e.innerText||'')); if(!b) return null; const r=b.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (ex) { await rec.move(ex.x, ex.y, { steps: 20, ms: 1100 }); await sleep(2200); } await sleep(2000); }"
+ },
+ "19": {
+  "hash": "#/audit",
+  "secs": 9,
+  "action": "async () => { await sleep(800); await rec.wheel(6, 'down'); await sleep(1200); await rec.wheel(4, 'down'); await sleep(2500); }"
+ },
+ "21": {
+  "hash": "#/devices",
+  "secs": 11,
+  "action": "async () => { const r = await rec.js(`(() => { const e=[...document.querySelectorAll('*')].find(e=>/رمز|الاقتران/.test(e.innerText||'') && e.children.length<3); if(!e) return null; const b=e.getBoundingClientRect(); return {x:Math.round(b.left+b.width/2),y:Math.round(b.top+b.height/2)}; })()`); if (r) { await rec.move(r.x, r.y + 80, { steps: 22, ms: 1200 }); await rec.move(r.x, r.y, { steps: 22, ms: 1400 }); } await sleep(4200); }"
+ },
+ "23": {
+  "hash": "#/receipt-designer",
+  "secs": 10,
+  "action": "async () => { const r = await rec.js(`(() => { const b=[...document.querySelectorAll('div,canvas,span')].filter(e=>e.getBoundingClientRect().width>60 && e.getBoundingClientRect().width<300 && /إجمالي|فاتورة|التاريخ|المجموع/.test(e.innerText||'')); const el=b[0]; if(!el) return null; const r=el.getBoundingClientRect(); return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}; })()`); if (r) { await rec.move(r.x, r.y, { steps: 20, ms: 1000 }); await sleep(300); await rec.click(r.x, r.y); await sleep(500); await rec.move(r.x + 40, r.y + 30, { steps: 24, ms: 1400 }); } await sleep(3200); }"
+ },
+ "24": {
+  "hash": "#/settings",
+  "secs": 11,
+  "action": "async () => { await rec.js(`(async () => { await screenSettings('backup'); await new Promise(r=>setTimeout(r,1500)); })()`); const b = await rec.js(`(() => { const e=[...document.querySelectorAll('*')].find(e=>/نسخة احتياطية|آخر نسخة/.test(e.innerText||'') && e.children.length<2 && e.getBoundingClientRect().width>80); if(!e) return null; const q=e.getBoundingClientRect(); return {x:Math.round(q.left+q.width/2),y:Math.round(q.top+q.height/2)}; })()`); if (b) { await rec.move(b.x, b.y, { steps: 22, ms: 1400 }); await sleep(2400); } await sleep(2000); }"
+ }
+}

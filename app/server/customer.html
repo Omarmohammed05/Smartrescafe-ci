@@ -9,13 +9,14 @@
   :root { --navy:#0e1a2b; --navy2:#16263d; --gold:#e0b23c; --paper:#f5f7fb; --line:#dfe5ee;
           --ink:#1b2430; --muted:#5d6b7c; --ok:#1f9d55; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { overflow-x: hidden; }
   body { margin:0; font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic",system-ui,sans-serif;
          background:var(--paper); color:var(--ink); padding-bottom:96px; }
   header { position:sticky; top:0; z-index:5; background:var(--navy); color:#fff;
            padding:14px 16px 12px; border-bottom:3px solid var(--gold); }
   header h1 { margin:0; font-size:19px; }
   header p { margin:2px 0 0; font-size:13px; color:#c3cfdd; }
-  .tabs { display:flex; gap:8px; overflow-x:auto; padding:10px 12px; background:#fff;
+  .tabs { max-width:100%; display:flex; gap:8px; overflow-x:auto; padding:10px 12px; background:#fff;
           border-bottom:1px solid var(--line); position:sticky; top:62px; z-index:4; }
   .tabs button { flex:0 0 auto; border:1px solid var(--line); background:#fff; color:var(--muted);
                  padding:7px 14px; border-radius:999px; font-size:14px; font-family:inherit; }
@@ -30,14 +31,14 @@
                  border-radius:11px; font-size:20px; line-height:1; }
   .item .qty { min-width:26px; text-align:center; font-weight:700; }
   .empty { text-align:center; color:var(--muted); padding:40px 20px; }
-  .cartbar { position:fixed; inset-inline:0; bottom:0; background:var(--navy); color:#fff;
+  .cartbar { position:fixed; inset-inline:0; bottom:0; box-sizing:border-box; background:var(--navy); color:#fff;
              padding:12px 14px calc(12px + env(safe-area-inset-bottom)); display:flex; gap:10px;
              align-items:center; border-top:3px solid var(--gold); }
   .cartbar .sum { flex:1; font-size:15px; }
   .cartbar .sum small { display:block; color:#c3cfdd; font-size:12px; }
   .cartbar button { background:#ffcc33; color:#231c00; border:0; border-radius:11px;
-                    padding:12px 20px; font-weight:700; font-size:16px; font-family:inherit; }
-  .cartbar button:disabled { background:#3b4b63; color:#8ea0b8; }
+                    padding:12px 18px; font-weight:700; font-size:16px; font-family:inherit; flex:0 0 auto; max-width:46%; }
+  .cartbar button:disabled { background:#e9eef6; color:#41506a; border:1px solid #cfd9e8; }
   .sheet { position:fixed; inset:0; background:rgba(14,26,43,.55); display:none; z-index:20; }
   .sheet.on { display:block; }
   .sheet .box { position:absolute; inset-inline:0; bottom:0; background:#fff; border-radius:18px 18px 0 0;
@@ -138,6 +139,7 @@
   function fail(msg) { const e = $('err'); e.textContent = msg; e.classList.add('on'); }
 
   function render() {
+    const h = document.querySelector('header h1'); if (h && menu.shop) h.textContent = menu.shop;
     const tabs = $('tabs');
     tabs.innerHTML = '';
     const all = [{ id: null, name: 'الكل' }].concat(menu.categories);
@@ -149,7 +151,7 @@
       tabs.appendChild(b);
     }
     const list = $('list');
-    const items = menu.items.filter((i) => cat === null || i.category_id === cat);
+    const items = menu.items.filter((i) => (i.price || 0) > 0 && (cat === null || i.category_id === cat));
     list.innerHTML = '';
     if (!items.length) { list.innerHTML = '<div class="empty">مفيش أصناف في القسم ده</div>'; return; }
     for (const it of items) {

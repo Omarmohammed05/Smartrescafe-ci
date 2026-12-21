@@ -9,7 +9,7 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const OUT = path.join(ROOT, 'clips');
 const FFMPEG = '/opt/instinct/media/bin/ffmpeg';
 const DISPLAY = ':99';
-export const W = 1920, H = 1080;
+export const W = Number(process.env.REC_W || 1920), H = Number(process.env.REC_H || 1080);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { sleep };

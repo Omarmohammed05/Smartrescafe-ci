@@ -1,0 +1,8 @@
+name = "smartrescafe-menu"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "smartrescafe-menu"
+database_id = "a759a3e8-aab6-4dcd-b929-ab526cde6670"

@@ -419,12 +419,32 @@ function createServer(opts = {}) {
 
     // ---- the QR for the menu link. Public on purpose: it carries the same link the customer
     // gets from the printed card, and an <img> tag cannot send a session token.
+    if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) && /^\/api\/(items|categories|menu|settings)/.test(p)) {
+      try { require('../core/online').schedulePush(db); } catch (e) { /* a push must never fail a save */ }
+    }
+    if (p === '/api/online/state' && req.method === 'GET') {
+      return json(res, 200, require('../core/online').menuState(db));
+    }
+    if (p === '/api/online/push' && req.method === 'POST') {
+      try { return json(res, 200, await require('../core/online').pushMenu(db)); }
+      catch (e) { return json(res, 400, { error: e.message }); }
+    }
+    if (p === '/api/online/test' && req.method === 'POST') {
+      const online = require('../core/online');
+      const link = online.publicMenuLink(db);
+      if (!link) return json(res, 400, { error: 'مفيش عنوان للمنيو' });
+      try {
+        const r = await fetch(link.replace('/m/', '/api/menu/'), { signal: AbortSignal.timeout(8000) });
+        const body = await r.json();
+        if (!r.ok) return json(res, 200, { ok: false, error: body.error || ('HTTP ' + r.status), link });
+        return json(res, 200, { ok: true, link, items: (body.items || []).length, shop: body.shop || '', stale: !!body.stale, pushed_at: body.pushed_at || null });
+      } catch (e) { return json(res, 200, { ok: false, error: e.message, link }); }
+    }
     if (p === '/api/online/qr.svg' && req.method === 'GET') {
       const qr = require('./../core/qr');
       const onlineMod = require('./../core/online');
       const tok = onlineMod.token(db);
-      const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
-      const link = (base || ('http://' + (req.headers.host || 'localhost'))) + '/m/' + tok;
+      const link = onlineMod.publicMenuLink(db) || ('http://' + (req.headers.host || 'localhost') + '/m/' + tok);
       const scale = Math.max(2, Math.min(20, Number(url.searchParams.get('scale')) || 6));
       res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' });
       return res.end(qr.svg(link, { scale, margin: 3 }));
@@ -434,8 +454,7 @@ function createServer(opts = {}) {
       if (p === '/card' && req.method === 'GET') {
         const qr = require('../core/qr');
         const tok = online.token(db);
-        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
-        const link = (base || ('http://' + (req.headers.host || 'localhost'))) + '/m/' + tok;
+        const link = online.publicMenuLink(db) || ('http://' + (req.headers.host || 'localhost') + '/m/' + tok);
         const name = String(getSetting(db, 'restaurant_name', '') || 'المنيو').replace(/[<>&]/g, '');
         const card = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <title>بطاقة الطاولة</title><style>
@@ -1161,9 +1180,9 @@ function createServer(opts = {}) {
       // ---- the online ordering link the QR carries, and a fresh one on request
       if (p === '/api/online/link' && req.method === 'GET') {
         const tok = online.token(db);
-        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
         return json(res, 200, {
-          token: tok, url: base ? base + '/m/' + tok : '/m/' + tok,
+          token: tok, url: online.publicMenuLink(db) || ('/m/' + tok),
+          short: online.storedLink(db), short_stale: online.shortLinkStale(db),
           on: online.featureOn(db, 'online_ordering'),
           registered_at: getSetting(db, 'online_registered_at', null),
         });
@@ -1173,8 +1192,8 @@ function createServer(opts = {}) {
         const tok = online.token(db);
         let registered = null;
         try { registered = await online.registerBranch(db); } catch (e) { registered = { error: e.message }; }
-        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
-        return json(res, 200, { token: tok, url: base ? base + '/m/' + tok : '/m/' + tok, registered });
+        const short = await online.regeneratePublicLink(db);
+        return json(res, 200, { token: tok, url: online.publicMenuLink(db) || ('/m/' + tok), short, registered });
       }
 
       // ---- the assistant: the photo goes to the relay, the proposal comes back for approval

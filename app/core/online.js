@@ -137,6 +137,176 @@ async function defaultPost(url, body) {
   return r.json();
 }
 
+// ---- the public menu lives on its own worker, so the shop pushes a snapshot on every change
+// and drains the orders the worker collected. No tunnel, no fixed address to rediscover.
+function menuBase(db) {
+  return String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+}
+function pushKey(db) {
+  let k = getSetting(db, 'menu_push_key', '');
+  if (!k || String(k).length < 16) {
+    k = crypto.randomBytes(24).toString('hex');
+    setSetting(db, 'menu_push_key', k);
+  }
+  return k;
+}
+// ---- the address a customer sees. The shop keeps a short public link in settings, because
+// the worker's own address is long and ugly on a table card. The worker address stays as the
+// fallback, and the stored short link remembers which token it was made for, so a token reset
+// can tell the old short link is stale instead of quietly sending people to a dead menu.
+const DEFAULT_SHORT_LINK = 'https://is.gd/rescafe';
+function storedLink(db) {
+  return String(getSetting(db, 'online_public_link', '') || '').trim();
+}
+// the shop's own word in the short address: is.gd takes a name, not a path, so the shop name
+// becomes the last segment (is.gd/smartcafe). It is fixed once chosen so the printed QR keeps working.
+function slugFor(db) {
+  let s = String(getSetting(db, 'shop_slug', '') || '').trim();
+  if (!s) {
+    s = String(getSetting(db, 'restaurant_name', '') || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 20) || 'rescafe';
+    setSetting(db, 'shop_slug', s);
+  }
+  return s;
+}
+function shortLinkStale(db) {
+  const s = storedLink(db);
+  const at = String(getSetting(db, 'online_public_link_token', '') || '');
+  return !!(s && at && at !== token(db));
+}
+function setPublicLink(db, link) {
+  setSetting(db, 'online_public_link', String(link || ''));
+  setSetting(db, 'online_public_link_token', link ? token(db) : '');
+  return String(link || '');
+}
+async function shortenUrl(url, name) {
+  const u = 'https://is.gd/create.php?format=simple&url=' + encodeURIComponent(url) + (name ? ('&shorturl=' + encodeURIComponent(name)) : '');
+  const r = await fetch(u, { signal: AbortSignal.timeout(9000) });
+  const t = (await r.text()).trim();
+  if (/already exists/i.test(t)) { const e = new Error(t.slice(0, 100)); e.taken = true; throw e; }
+  if (!r.ok || !/^https:\/\/is\.gd\/[A-Za-z0-9_-]+$/.test(t)) throw new Error(t.slice(0, 100) || ('HTTP ' + r.status));
+  return t;
+}
+// after a token reset the old short link points at a menu that no longer exists, so make a new one
+async function regeneratePublicLink(db) {
+  const base = menuBase(db);
+  const target = base ? base + '/m/' + token(db) : '';
+  if (!target) { setPublicLink(db, ''); return { ok: false, error: 'مفيش عنوان للوركر', link: '' }; }
+  const slug = slugFor(db);
+  let last = '';
+  for (const name of [slug, slug + '2', slug + '3', slug + '4', slug + '5']) {
+    try { const short = await shortenUrl(target, name); setPublicLink(db, short); return { ok: true, link: short, name, target }; }
+    catch (e) { last = e.message; if (!e.taken) break; }
+  }
+  try { const short = await shortenUrl(target); setPublicLink(db, short); return { ok: true, link: short, name: '', target }; }
+  catch (e) { last = e.message; }
+  setPublicLink(db, ''); return { ok: false, error: last, link: target, target };
+}
+// a shop with no short link yet gets one quietly, and never fails the shop if is.gd is down:
+// the worker address stays the working link until a short one exists.
+async function ensurePublicLink(db) {
+  if (storedLink(db)) return { ok: true, link: storedLink(db), skipped: 'set' };
+  try { return await regeneratePublicLink(db); } catch (e) { return { ok: false, error: e.message, link: publicMenuLink(db) }; }
+}
+function publicMenuLink(db) {
+  const short = storedLink(db);
+  if (short && !shortLinkStale(db)) return short;
+  const base = menuBase(db);
+  return base ? base + '/m/' + token(db) : '';
+}
+async function postWithKey(url, body, headers = {}) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...headers },
+    body: JSON.stringify(body || {}),
+    signal: AbortSignal.timeout(8000),
+  });
+  const text = await r.text();
+  let out = {};
+  try { out = JSON.parse(text); } catch { out = { error: text.slice(0, 120) }; }
+  if (!r.ok) throw new Error(out.error || ('HTTP ' + r.status));
+  return out;
+}
+async function pushMenu(db) {
+  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  const base = menuBase(db);
+  if (!base) return { ok: false, skipped: 'no address' };
+  const payload = menuFor(db);
+  try {
+    const out = await postWithKey(base + '/api/push/' + token(db), payload, { 'x-push-key': pushKey(db) });
+    setSetting(db, 'menu_last_push', nowLocal());
+    setSetting(db, 'menu_last_push_error', null);
+    return { ok: true, items: out.items || (payload.items || []).length, at: nowLocal() };
+  } catch (e) {
+    setSetting(db, 'menu_last_push_error', e.message);
+    return { ok: false, error: e.message };
+  }
+}
+let pushTimer = null;
+function schedulePush(db) {
+  if (pushTimer) clearTimeout(pushTimer);
+  pushTimer = setTimeout(() => { pushTimer = null; pushMenu(db).catch(() => {}); }, 2000);
+  if (pushTimer.unref) pushTimer.unref();
+}
+function ensureMap(db) {
+  db.prepare('CREATE TABLE IF NOT EXISTS menu_orders_map(menu_id INTEGER PRIMARY KEY, order_id INTEGER, pushed_progress TEXT, created_at TEXT)').run();
+}
+async function drainMenu(db) {
+  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  const base = menuBase(db);
+  if (!base) return { ok: false, skipped: 'no address' };
+  let pulled;
+  try {
+    pulled = await postWithKey(base + '/api/drain', { token: token(db) }, { 'x-push-key': pushKey(db) });
+  } catch (e) {
+    setSetting(db, 'menu_last_drain_error', e.message);
+    return { ok: false, error: e.message };
+  }
+  setSetting(db, 'menu_last_drain_error', null);
+  setSetting(db, 'menu_last_drain', nowLocal());
+  const saved = [];
+  for (const o of (pulled && pulled.orders) || []) {
+    const p = o.payload || {};
+    const lines = (p.items || []).map((l) => ({ itemId: l.id != null ? l.id : l.itemId, qty: l.qty, note: l.note }));
+    const r = submitOrder(db, { client_ref: p.client_ref, lines, note: p.note, phone: p.phone, type: 'pickup' });
+    if (r.status !== 200) continue;
+    ensureMap(db);
+    db.prepare('INSERT OR REPLACE INTO menu_orders_map(menu_id, order_id, pushed_progress, created_at) VALUES(?,?,?,?)')
+      .run(Number(o.id), r.body.order.id, null, nowLocal());
+    try { await postWithKey(base + '/api/ack', { id: o.id, order_number: r.body.order.number }, { 'x-push-key': pushKey(db) }); } catch (e) {}
+    saved.push({ menuId: o.id, number: r.body.order.number });
+  }
+  let pushed = 0;
+  try {
+    ensureMap(db);
+    const rows = db.prepare('SELECT menu_id, order_id, pushed_progress FROM menu_orders_map').all();
+    for (const row of rows) {
+      const progress = progressOf(db, row.order_id);
+      if (!progress || progress === row.pushed_progress) continue;
+      await postWithKey(base + '/api/progress', { id: row.menu_id, progress, state: 'accepted' }, { 'x-push-key': pushKey(db) }).catch(() => {});
+      db.prepare('UPDATE menu_orders_map SET pushed_progress=? WHERE menu_id=?').run(progress, row.menu_id);
+      pushed += 1;
+    }
+  } catch (e) {}
+  return { ok: true, saved: saved.length, pushed };
+}
+function menuState(db) {
+  const today = nowLocal().slice(0, 10);
+  let count = 0;
+  try { count = db.prepare("SELECT COUNT(*) c FROM online_orders WHERE created_at LIKE ?").get(today + '%').c; } catch (e) {}
+  return {
+    link: publicMenuLink(db),
+    base: menuBase(db),
+    short_link: storedLink(db),
+    short_link_stale: shortLinkStale(db),
+    short_link_default: DEFAULT_SHORT_LINK,
+    last_push: getSetting(db, 'menu_last_push', null),
+    last_push_error: getSetting(db, 'menu_last_push_error', null),
+    last_drain: getSetting(db, 'menu_last_drain', null),
+    last_drain_error: getSetting(db, 'menu_last_drain_error', null),
+    orders_today: count,
+  };
+}
+
 function credentials(db) {
   const license = require('./license');
   const dashboard = require('./dashboard');
@@ -185,8 +355,10 @@ function progressOf(db, orderId) {
 async function collectOnce(db, opts = {}) {
   const post = opts.post || defaultPost;
   if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  let menuOut = null;
+  try { menuOut = await drainMenu(db); } catch (e) { setSetting(db, 'menu_last_drain_error', e.message); }
   const url = relayUrl(db);
-  if (!url) return { ok: false, skipped: 'no relay' };
+  if (!url) return { ok: true, saved: menuOut ? menuOut.saved : 0, menu: menuOut };
   const creds = credentials(db);
 
   let pulled;
@@ -223,12 +395,13 @@ async function collectOnce(db, opts = {}) {
     try { await post(url + '/api/order/state', { ...creds, items: updates }); }
     catch (e) { setSetting(db, 'online_last_error', e.message); }
   }
-  return { ok: true, saved: saved.length, pushed: updates.length };
+  return { ok: true, saved: saved.length + (menuOut ? menuOut.saved : 0), pushed: updates.length, menu: menuOut };
 }
 
 let collector = null;
 function start(db, opts = {}) {
   if (collector) return collector;
+  ensurePublicLink(db).catch(() => {});
   collector = setInterval(() => { collectOnce(db, opts).catch(() => {}); }, opts.everyMs || 5000);
   if (collector.unref) collector.unref();
   return collector;
@@ -238,4 +411,5 @@ function stop() { if (collector) { clearInterval(collector); collector = null; }
 module.exports = {
   featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
   registerBranch, progressOf, collectOnce, start, stop, relayUrl,
+  menuBase, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
 };
