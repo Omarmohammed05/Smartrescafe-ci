@@ -329,3 +329,11 @@ input[dir="ltr"],textarea[dir="ltr"]{direction:ltr;text-align:right;unicode-bidi
 .as-input{display:flex;gap:6px;align-items:center}
 .as-input input{flex:1;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font-size:13px;user-select:text}
 .as-input .btn{padding:8px 12px}
+
+/* restore panel: label and value sit next to each other in a contained column */
+.rform{max-width:560px}
+.rrow{display:flex;align-items:baseline;gap:10px;padding:7px 0;border-bottom:1px solid #EDEFF4;font-size:12.5px}
+.rrow span{color:var(--dim)}
+.rrow b{font-variant-numeric:tabular-nums}
+/* the assistant bubble is fixed at the inline-end edge; this page keeps its panels clear of it */
+.page.has-fab{padding-inline-end:96px;padding-bottom:84px}

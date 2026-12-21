@@ -2253,6 +2253,29 @@ async function screenProfile(firstRun) {
   };
 }
 
+// The app restarts itself after a restore, so nothing in memory is left holding old rows.
+// In the packaged app this is the Electron relaunch; in a browser tab it reloads instead.
+function restartApp() {
+  // If the shell cannot restart itself, say so on screen instead of leaving him in front of
+  // stale data: after a replace the screen still holds the rows it loaded before the restore.
+  const tell = () => {
+    if (document.getElementById('restart-note')) return;
+    const el = document.createElement('div');
+    el.id = 'restart-note';
+    el.style.cssText = 'position:fixed;inset-inline:0;top:0;z-index:200;background:#D8232B;color:#fff;'
+      + 'padding:14px 18px;font-size:14px;font-weight:700;text-align:center;box-shadow:0 6px 20px rgba(0,0,0,.3)';
+    el.textContent = 'الاسترجاع تم. اقفل البرنامج وافتحه تاني عشان تشوف البيانات الجديدة — الشاشة اللي قدامك لسه فيها بيانات قديمة.';
+    document.body.appendChild(el);
+  };
+  let asked = false;
+  try {
+    if (window.srcf && window.srcf.relaunch) { window.srcf.relaunch(); asked = true; }
+  } catch { asked = false; }
+  if (!asked) { tell(); return; }
+  // still running five seconds later means the restart did not happen
+  setTimeout(tell, 5000);
+}
+
 // ------------------------------------------------------------------ settings + subscription + backup
 async function screenSettings(tab) {
   tab = tab || 'profile';
@@ -2414,9 +2437,15 @@ async function screenSettings(tab) {
       </div></div>
     </div>`;
   } else {
-    body = `<div class="grid2">
+    body = `<div class="panel" style="margin-bottom:14px"><h3>استرجاع نسخة</h3><div style="padding:12px">
+        <div style="font-size:12.5px;color:var(--dim);margin-bottom:8px">الاسترجاع بياخد نسخة أمان من البيانات الحالية الأول، وبعدها تختار دمج أو استبدال كامل. الملف بيتفحص قبل أي حاجة: لازم يكون قاعدة بيانات Smart ResCafe وبتاع نفس المحل.</div>
+        <div id="restore-box">${bk.backups.length ? `<select id="restore-file" class="inp">${bk.backups.map((b) => `<option value="${esc(b.file)}">${esc(b.file)} · ${(b.bytes / 1024).toFixed(0)} كيلوبايت</option>`).join('')}</select>
+          <div style="display:flex;gap:8px;margin-top:10px"><button class="btn ghost" data-act="restore-check">افحص الملف</button></div>
+          <div id="restore-info" style="margin-top:10px"></div>` : '<div class="empty">مفيش نسخ تسترجعها</div>'}</div>
+      </div></div>
+      <div class="grid2">
       <div class="panel"><h3>النسخ الاحتياطي</h3>
-        <div style="padding:10px 0">${bk.backups.length ? bk.backups.map((b) => `<div class="kv"><span>${esc(b.file)}</span><b>${(b.bytes / 1024).toFixed(0)} ك.ب</b></div>`).join('') : '<div class="empty">مفيش نسخ لسه</div>'}</div>
+        <div style="padding:10px 0;max-height:320px;overflow:auto">${bk.backups.length ? bk.backups.map((b) => `<div class="kv"><span>${esc(b.file)}</span><b>${(b.bytes / 1024).toFixed(0)} كيلوبايت</b></div>`).join('') : '<div class="empty">مفيش نسخ لسه</div>'}</div>
         <div style="padding:10px"><button class="btn green" data-act="backup">${ICON.buy} خد نسخة دلوقتي</button></div>
       </div>
       <div class="panel"><h3>بيانات المحل في النسخة</h3><div style="padding:12px">
@@ -2425,12 +2454,12 @@ async function screenSettings(tab) {
         <div class="kv"><span>العنوان</span><b>${esc(s.restaurant_address || '—')}</b></div>
         <div class="kv"><span>اللوجو</span><b>${s.logo_data ? 'متسجل' : 'مفيش'}</b></div>
         <div class="kv"><span>آخر نسخة</span><b>${bk.backups[0] ? esc(bk.backups[0].file) : '—'}</b></div>
-      </div></div></div>`;
+      </div></div></div></div>`;
   }
   const html = `<div class="strip"><span class="stat">إعدادات المحل</span><div class="spacer"></div>
     ${tab === 'profile' ? '<button class="btn lime" data-act="save">حفظ الإعدادات</button>' : ''}
     ${tab === 'backup' ? `<button class="btn ghost" data-act="backup">${ICON.buy} نسخة احتياطية</button>` : ''}</div>
-  <div class="page">${bar}${body}</div>`;
+  <div class="page has-fab">${bar}${body}</div>`;
   mountShell(html, '#/settings');
   const branchPick = document.querySelector('.branch-pick');
   if (branchPick) branchPick.onchange = async () => {
@@ -2484,8 +2513,50 @@ async function screenSettings(tab) {
   const bkBtn = document.querySelector('[data-act="backup"]');
   if (bkBtn) bkBtn.onclick = async () => {
     const r = await api('/backup', { method: 'POST' });
-    toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} ك.ب)`);
+    toast(`نسخة احتياطية: ${r.backup.file} (${(r.backup.bytes / 1024).toFixed(0)} كيلوبايت)`);
     screenSettings('backup');
+  };
+  // ---- restore: check the file, then merge or full replace, with a typed confirmation
+  let restoreChecked = null;
+  const rc = document.querySelector('[data-act="restore-check"]');
+  if (rc) rc.onclick = async () => {
+    const file = (document.querySelector('#restore-file') || {}).value;
+    const info = document.querySelector('#restore-info');
+    info.innerHTML = '<div style="color:var(--dim);font-size:12.5px">بيفحص الملف…</div>';
+    try {
+      const r = await api('/restore/check', { method: 'POST', body: { file } });
+      restoreChecked = r;
+      info.innerHTML = `<div class="rform">
+        <div class="rrow"><span>المحل في الملف</span><b>${esc(r.backup.shop || '—')}</b></div>
+        <div class="rrow"><span>طلبات في الملف</span><b>${r.backup.orders}</b></div>
+        <div class="rrow"><span>طلبات عندك دلوقتي</span><b>${r.current.orders}</b></div>
+        <div class="rrow"><span>أصناف في الملف</span><b>${r.backup.items}</b></div>
+        <div class="rrow"><span>نسخة الأمان</span><b class="ltr">${esc(r.safety.file)}</b></div></div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button class="btn ghost" data-act="restore-merge">دمج مع البيانات الحالية</button>
+          <button class="btn ghost" data-act="restore-replace">استبدال كامل</button>
+        </div>
+        <div id="restore-confirm" style="margin-top:10px"></div>`;
+      const m = document.querySelector('[data-act="restore-merge"]');
+      const rp = document.querySelector('[data-act="restore-replace"]');
+      if (m) m.onclick = () => runRestore('merge');
+      if (rp) rp.onclick = () => {
+        document.querySelector('#restore-confirm').innerHTML = `<div style="font-size:12.5px;color:var(--dim);margin-bottom:6px">الاستبدال الكامل بيمسح بيانات المحل الحالية ويحط اللي في الملف. اكتب كلمة «استبدال» للتأكيد.</div>
+          <input id="restore-word" class="inp" placeholder="استبدال">
+          <div style="margin-top:8px"><button class="btn amber" data-act="restore-do-replace">نفّذ الاستبدال</button></div>`;
+        document.querySelector('[data-act="restore-do-replace"]').onclick = () => runRestore('replace', (document.querySelector('#restore-word') || {}).value);
+      };
+    } catch (e) {
+      info.innerHTML = `<div style="color:#D8232B;font-size:12.5px">${esc(e.message)}</div>`;
+    }
+  };
+  const runRestore = async (mode, confirm) => {
+    const file = (document.querySelector('#restore-file') || {}).value;
+    try {
+      const r = await api('/restore', { method: 'POST', body: { file, mode, confirm } });
+      toast(mode === 'replace' ? 'تم الاستبدال — البرنامج هيعيد التشغيل' : `تم الدمج: ${r.restored.inserted} سجل جديد، ${r.restored.skipped} موجود بالفعل`);
+      setTimeout(() => restartApp(), 900);
+    } catch (e) { toast(e.message, true); }
   };
   const tStart = document.querySelector('[data-act="tun-start"]');
   if (tStart) tStart.onclick = async () => {
@@ -2900,7 +2971,7 @@ function assistCardHtml(m, i) {
       <div class="as-card-h">${p.kind === 'items' ? 'الأصناف اتضافت' : 'فاتورة الشراء اتسجلت'}</div>
       <div class="as-card-body">
         <div class="kv"><span>${p.kind === 'items' ? 'عدد الأصناف' : 'رقم الفاتورة'}</span><b>${p.kind === 'items' ? (m.done.ids || []).length : '#' + m.done.id}</b></div>
-        ${p.kind === 'items' ? '' : `<div class="kv"><span>الإجمالي</span><b>${money(m.done.total)} ج.م</b></div>`}
+        ${p.kind === 'items' ? '' : `<div class="kv"><span>الإجمالي</span><b>${money(m.done.total)} جنيه</b></div>`}
         ${(m.done.new_materials || []).length ? `<div class="kv"><span>مواد جديدة في المخزون</span><b>${esc(m.done.new_materials.join('، '))}</b></div>` : ''}
         <button class="btn ghost" data-as-go="${p.kind === 'items' ? '#/menu' : '#/purchases'}" style="margin-top:8px">افتح ${p.kind === 'items' ? 'المنيو' : 'المشتريات'}</button>
       </div></div>`;
@@ -2920,7 +2991,7 @@ function assistCardHtml(m, i) {
       ${p.supplier ? `<div class="kv"><span>المورد</span><b>${esc(p.supplier)}</b></div>` : ''}
       ${p.date ? `<div class="kv"><span>التاريخ</span><b>${esc(p.date)}</b></div>` : ''}
       ${assistLineRows(p)}
-      ${lines.length ? `<div class="kv total"><span>الإجمالي</span><b>${money(p.total || total)} ج.م</b></div>` : ''}
+      ${lines.length ? `<div class="kv total"><span>الإجمالي</span><b>${money(p.total || total)} جنيه</b></div>` : ''}
       <div class="as-note">لسه ما اتسجلش حاجة. راجع الأرقام، ولو تمام اعتمد.</div>
       <div class="as-card-btns">
         ${canApprove
@@ -3317,7 +3388,7 @@ async function screenReceiptDesigner() {
   document.querySelector('[data-act="reset"]').onclick = () => { design = meta.defaults; render(); preview(); };
   document.querySelector('[data-act="real"]').onclick = async () => {
     const r = await api('/receipt-design/preview', { method: 'POST', body: { design } });
-    if (r.orderId) window.open(`/api/receipt/${r.orderId}.html?width=80`, '_blank', 'width=460,height=760');
+    if (r.orderId) window.open(`/api/receipt/${r.orderId}.html?width=80&t=${encodeURIComponent(S.token || '')}`, '_blank', 'width=460,height=760');
     else toast('مفيش فواتير لسه', true);
   };
 }

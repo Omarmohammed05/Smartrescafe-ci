@@ -15,6 +15,7 @@ const { recalc } = require('../core/orders');
 const entities = require('../core/entities');
 const dash = require('../core/dashboard');
 const tunnel = require('../core/tunnel');
+const restore = require('../core/restore');
 
 const VERSION = require('../../package.json').version;
 const RENDERER = path.join(__dirname, '..', 'renderer');
@@ -25,6 +26,7 @@ function permFor(method, p) {
   const write = !['GET', 'HEAD'].includes(method);
   if (p.startsWith('/api/license')) return 'license';
   if (p.startsWith('/api/backup')) return 'backup';
+  if (p.startsWith('/api/restore')) return 'backup';
   if (p.startsWith('/api/notify')) return null;
   if (p === '/api/settings') return write ? 'settings' : null;
   if (p.startsWith('/api/roles')) return 'staff';
@@ -538,7 +540,7 @@ function createServer(opts = {}) {
 
       // read-only guard: after the trial or an expired licence, everything that writes is refused
       const WRITE = !['GET', 'HEAD'].includes(req.method);
-      const ALLOWED_WHEN_LOCKED = ['/api/license', '/api/license/activate', '/api/logout', '/api/backup'];
+      const ALLOWED_WHEN_LOCKED = ['/api/license', '/api/license/activate', '/api/logout', '/api/backup', '/api/restore', '/api/restore/check'];
       if (WRITE && !lic.writeAllowed && !ALLOWED_WHEN_LOCKED.includes(p)) {
         return json(res, 423, {
           error: 'النسخة دي وقفت عن الكتابة. البيانات والتقارير والنسخ الاحتياطي شغالين، بس مش هينفع تبيع أو تعدل لحد ما تفعّل الترخيص.',
@@ -2146,6 +2148,21 @@ function createServer(opts = {}) {
             .sort((a, b2) => (a.file < b2.file ? 1 : -1)).slice(0, 20)
           : [];
         return json(res, 200, { backups: files });
+      }
+
+      // ---------------------------------------------------------------- restore
+      if (p === '/api/restore/check' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          return json(res, 200, restore.check(db, opts.dataDir, b.file));
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/restore' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const r = restore.apply(db, opts.dataDir, user.id, b.file, b.mode, b.confirm);
+          return json(res, 200, { restored: r });
+        } catch (e) { return json(res, 400, { error: e.message }); }
       }
 
       // ---------------------------------------------------------------- suppliers + purchases

@@ -1,7 +1,7 @@
 'use strict';
 // Smart ResCafe desktop shell: one window, the local API on a private port, and the
 // receipt renderer used by the raster print path.
-const { app, BrowserWindow, shell, Menu, dialog } = require('electron');
+const { app, BrowserWindow, shell, Menu, dialog, ipcMain } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
@@ -96,6 +96,9 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  // a restore changes the data under the running program, so the screen asks the shell to
+  // start again instead of reloading a page that still holds old rows in memory
+  ipcMain.handle('srcf:relaunch', () => { app.relaunch(); setTimeout(() => app.exit(0), 60); return true; });
   app.whenReady().then(start).catch((e) => { dialog.showErrorBox('Smart ResCafe', e.message); app.quit(); });
   app.on('window-all-closed', () => { if (server) server.close(); if (process.platform !== 'darwin') app.quit(); });
   // the public link exists only while the program is open: quitting kills the tunnel with it

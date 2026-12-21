@@ -1,0 +1,12 @@
+import { Rec, startScreen, stopScreen, sleep } from './recorder.mjs';
+const fs = await import('node:fs');
+const { prof } = await startScreen();
+const rec = new Rec({ port: 4397, dbFile: '/tmp/rec-10.db', profile: prof });
+await rec.boot('#/buy');
+await sleep(1200);
+await rec.js(`document.getElementById('assist-fab') && document.getElementById('assist-fab').click()`);
+await sleep(2500);
+console.log('panel:', JSON.stringify((await rec.js('document.body.innerText')).replace(/\s+/g,' ').slice(-400)));
+const shot = await rec.send('Page.captureScreenshot', { format: 'png' });
+fs.writeFileSync('/downloads/smartrescafe/shots/assist-probe.png', Buffer.from(shot.result.data, 'base64'));
+await rec.shutdown(); await stopScreen(); process.exit(0);
