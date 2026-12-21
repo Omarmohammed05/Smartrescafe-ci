@@ -1343,6 +1343,11 @@ await collectSuite({ eq, check });
 const { branchSuite } = await import('./branches.mjs');
 await branchSuite({ call, tok, eq, check });
 
+// ------------------------------------------------------------------ the relay's own housekeeping
+const { securitySuite, bindingSuite } = await import('./security.mjs');
+await securitySuite({ eq, check, call, tok });
+await bindingSuite({ eq, check, call, tok });
+
 // ------------------------------------------------------------------ the in-app assistant
 const { assistantSuite } = await import('./assistant.mjs');
 await assistantSuite({ eq, check, call, tok });

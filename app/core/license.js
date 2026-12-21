@@ -98,8 +98,9 @@ function verifyLicense(text, acceptedCodes) {
   if (!ok) return { ok: false, error: 'توقيع الترخيص مش صحيح — الملف متعدل أو مش من عندنا.' };
   const codes = acceptedCodes || deviceCodes();
   const allowed = [payload.device, ...(payload.devices || [])].filter(Boolean);
-  if (!payload.lifetime && allowed.length && !allowed.some((c) => codes.includes(c))) {
-    return { ok: false, error: 'الترخيص ده لجهاز تاني.', payload };
+  // every licence is bound to the machine it was issued for, lifetime ones included
+  if (allowed.length && !allowed.some((c) => codes.includes(c))) {
+    return { ok: false, error: 'الترخيص ده لجهاز تاني.', payload, wrongDevice: true };
   }
   if (!payload.lifetime && payload.expires) {
     const exp = new Date(payload.expires + 'T23:59:59');
@@ -114,6 +115,15 @@ function ensureState(db) {
     const now = new Date().toISOString();
     db.prepare(`INSERT INTO license_state(id,device_code,installed_at,trial_started_at,license_status,last_seen_at)
       VALUES(1,?,?,?,'trial',?)`).run(deviceCode(), now, now, now);
+    row = db.prepare('SELECT * FROM license_state WHERE id=1').get();
+  }
+  // The database remembers which machine it was installed on. If it opens somewhere else, this
+  // copy was moved: whatever licence or trial it carries belongs to the old machine, so it is
+  // cleared here and the app asks for activation instead of quietly working on a second PC.
+  const here = deviceCode();
+  if (row.device_code && here && row.device_code !== here) {
+    db.prepare("UPDATE license_state SET device_code=?, moved_from=?, moved_at=?, license_json=NULL, license_status='moved' WHERE id=1")
+      .run(here, row.device_code, new Date().toISOString());
     row = db.prepare('SELECT * FROM license_state WHERE id=1').get();
   }
   return row;
@@ -161,6 +171,15 @@ function state(db) {
     return { mode: 'invalid', error: v.error, deviceCode: row.device_code, tamper, writeAllowed: false, daysLeft: 0 };
   }
 
+  if (row.license_status === 'moved') {
+    return {
+      mode: 'moved', customer: '', plan: '', expiresAt: null, lifetime: false, daysLeft: 0,
+      deviceCode: row.device_code, movedFrom: row.moved_from, movedAt: row.moved_at,
+      tamper: false, writeAllowed: false,
+      error: 'النسخة دي كانت متسطبة على جهاز تاني. لازم تفعّلها على الجهاز ده الأول — الكتابة مقفولة لحد ما تتفعّل.',
+    };
+  }
+
   const started = parseTs(row.trial_started_at);
   const leftMs = days * 86400000 - (now - started);
   const daysLeft = Math.max(0, Math.ceil(leftMs / 86400000));
@@ -181,8 +200,12 @@ function activate(db, text) {
   return { ok: true, payload: p };
 }
 
-function deactivate(db) {
-  db.prepare("UPDATE license_state SET license_json=NULL, license_status='trial' WHERE id=1").run();
+// Deactivating frees the seat: the relay releases the device, the phones paired to it are cut
+// off, and this copy locks until it is activated again. That is what makes a real migration
+// possible without a second licence.
+function deactivate(db, opts = {}) {
+  db.prepare("UPDATE license_state SET license_json=NULL, license_status=?, customer='', expires_at=NULL, lifetime=0 WHERE id=1")
+    .run(opts.status || 'released');
 }
 
 module.exports = { parseTs, PRODUCT, deviceCode, deviceCodes, verifyLicense, state, activate, deactivate, canonical, publicKey, fingerprints, keyFingerprint, PUB_PATH };

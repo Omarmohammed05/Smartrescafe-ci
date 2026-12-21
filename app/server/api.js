@@ -1184,6 +1184,12 @@ function createServer(opts = {}) {
           return json(res, 200, out);
         } catch (e) { return json(res, 400, { error: e.message }); }
       }
+      if (p === '/api/license/release' && req.method === 'POST') {
+        const out = await relay.release(db);
+        if (!out.ok) return json(res, 502, { error: out.error });
+        audit(db, user.id, 'license_release', 'license', null, { device: out.device });
+        return json(res, 200, out);
+      }
       if (p === '/api/assistant/usage' && req.method === 'GET') {
         try { return json(res, 200, await require('../core/assistant').usage(db)); }
         catch (e) { return json(res, 400, { error: e.message, used: null, limit: null, off: true }); }

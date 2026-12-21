@@ -387,7 +387,15 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
     for (const id of ids) {
       const row = await store.get('order', String(id));
       if (!row) continue;
-      if (!row.acked_at) await store.put('order', row.id, { ...row, acked_at: iso, order_number: numbers[row.id] || null });
+      // the shop has the order now: the relay keeps only what the customer's status page needs
+      // to answer "where is my order" — the id, the shop's number and the timing. The phone
+      // number, the note and the lines are dropped here and never stored again.
+      if (!row.acked_at) {
+        await store.put('order', row.id, {
+          id: row.id, token: row.token, branch: row.branch, at: row.at,
+          acked_at: iso, order_number: numbers[row.id] || null, payload: null, phone: null,
+        });
+      }
       acked += 1;
     }
     return { status: 200, body: { ok: true, acked } };
@@ -437,6 +445,21 @@ export function cleanAsk(body = {}) {
   return { prompt, image: data, mime: String(body.mime || 'image/jpeg').slice(0, 40) };
 }
 
+// Usage rows are one per licence per day and hold no personal data, but they should not
+// accumulate for ever: anything older than 30 days goes on the next write.
+export const USAGE_KEEP_DAYS = 30;
+export async function pruneUsage(store, iso) {
+  const cutoff = new Date(new Date(iso).getTime() - USAGE_KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
+  let rows = [];
+  try { rows = await store.list('usage'); } catch { return 0; }
+  let removed = 0;
+  for (const row of rows) {
+    if (!row || !row.key || !row.day) continue;
+    if (String(row.day) < cutoff) { await store.del('usage', row.key); removed += 1; }
+  }
+  return removed;
+}
+
 export async function assistantRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', shopOf = null, ask = null }) {
   const iso = now.toISOString();
 
@@ -461,7 +484,8 @@ export async function assistantRoute({ store, hash, now = new Date(), body = {},
     } catch (e) {
       return { status: 502, body: { error: 'المساعد مش راد دلوقتي — جرّب تاني' } };
     }
-    await store.put('usage', key, { count: used.count + 1, at: iso });
+    await store.put('usage', key, { key, count: used.count + 1, at: iso, day });
+    await pruneUsage(store, iso);
     return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_LICENCE_DAY } };
   }
 

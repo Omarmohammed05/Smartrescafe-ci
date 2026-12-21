@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { getSetting, setSetting } = require('./db');
 const license = require('./license');
+const dash = require('./dashboard');
 
 const TIMEOUT_MS = 4000;
 const DAY = 86400e3;
@@ -41,6 +42,19 @@ async function post(url, body, fetchImpl) {
     if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
     return data;
   } finally { clearTimeout(timer); }
+}
+
+// Hand the seat back. The relay releases this device and cuts off its phones, and the copy
+// here locks, so the same licence can be activated on the replacement machine.
+async function release(db, opts = {}) {
+  const url = opts.url || relayUrl(db);
+  const body = { product: 'smartrescafe', device: license.deviceCode(), secret: dash.secret(db) };
+  if (url) {
+    try { await post(url + '/api/licence/release', body, opts.fetchImpl); }
+    catch (e) { return { ok: false, error: 'مش قادر أوصل للسيرفر — جرّب تاني لما النت يرجع' }; }
+  }
+  license.deactivate(db, { status: 'released' });
+  return { ok: true, device: license.deviceCode() };
 }
 
 // Ask the relay where this device stands. Never throws: the caller gets a status it can act on.
@@ -123,4 +137,4 @@ async function refresh(db, opts = {}) {
   return { ...r, mode: license.state(db).mode };
 }
 
-module.exports = { relayUrl, state, check, request, refresh, TIMEOUT_MS, DAY };
+module.exports = { release, relayUrl, state, check, request, refresh, TIMEOUT_MS, DAY };

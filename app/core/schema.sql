@@ -140,7 +140,8 @@ CREATE TABLE IF NOT EXISTS license_state (
   id INTEGER PRIMARY KEY CHECK(id = 1), device_code TEXT, installed_at TEXT,
   trial_started_at TEXT, license_json TEXT, license_status TEXT,
   customer TEXT, expires_at TEXT, lifetime INTEGER NOT NULL DEFAULT 0,
-  last_seen_at TEXT, tamper_flag INTEGER NOT NULL DEFAULT 0);
+  last_seen_at TEXT, tamper_flag INTEGER NOT NULL DEFAULT 0,
+  moved_from TEXT, moved_at TEXT);
 
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_id INTEGER, action TEXT NOT NULL,

@@ -45,9 +45,58 @@ async function keyName(secret) {
   return h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16);
 }
 
-function adminOk(req, url, env) {
+// Constant-time compare, so the admin password cannot be guessed a character at a time by
+// timing the answer. Both sides are hashed first, which also makes the comparison length-safe.
+async function sameSecret(a, b) {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(a))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(b))),
+  ]);
+  const p = new Uint8Array(x), q = new Uint8Array(y);
+  let diff = 0;
+  for (let i = 0; i < p.length; i++) diff |= p[i] ^ q[i];
+  return diff === 0;
+}
+
+// Five wrong passwords and the admin side is shut for fifteen minutes, per address. A stolen
+// laptop with a bot on it cannot sit there guessing the password all night.
+const ADMIN_MAX_FAILS = 5;
+const ADMIN_LOCK_MINUTES = 15;
+function adminClient(req) {
+  return String(req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || 'unknown').slice(0, 60);
+}
+async function adminLocked(env, who) {
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind('adminfail:' + who).first();
+  if (!row) return 0;
+  let v = {};
+  try { v = JSON.parse(row.v); } catch { v = {}; }
+  if (!v.until) return 0;
+  const left = Math.ceil((new Date(v.until).getTime() - Date.now()) / 60000);
+  return left > 0 ? left : 0;
+}
+async function adminNoteFail(env, who) {
+  const key = 'adminfail:' + who;
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind(key).first();
+  let v = { fails: 0 };
+  try { v = JSON.parse(row.v) || v; } catch { v = { fails: 0 }; }
+  v.fails = (Number(v.fails) || 0) + 1;
+  v.at = new Date().toISOString();
+  if (v.fails >= ADMIN_MAX_FAILS) { v.until = new Date(Date.now() + ADMIN_LOCK_MINUTES * 60e3).toISOString(); v.fails = 0; }
+  await env.DB.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+    .bind(key, JSON.stringify(v), v.at).run();
+}
+async function adminClearFails(env, who) {
+  await env.DB.prepare('DELETE FROM dash_kv WHERE k=?').bind('adminfail:' + who).run();
+}
+async function adminOk(req, url, env) {
+  if (!env.ADMIN_TOKEN) return false;
+  const who = adminClient(req);
+  if (await adminLocked(env, who)) return false;
   const token = req.headers.get('x-admin-token') || url.searchParams.get('token') || '';
-  return Boolean(env.ADMIN_TOKEN) && token === env.ADMIN_TOKEN;
+  if (await sameSecret(token, env.ADMIN_TOKEN)) { await adminClearFails(env, who); return true; }
+  await adminNoteFail(env, who);
+  return false;
 }
 
 async function deviceRow(env, product, device) {
@@ -209,12 +258,41 @@ export default {
       return json(out.body, out.status);
     }
 
+    // ---- the device gives its seat back, so the same licence can move to a new machine
+    if (p === '/api/licence/release' && req.method === 'POST') {
+      const b = await readJson(req);
+      const device = String(b.device || '').toUpperCase();
+      if (!device) return json({ error: 'كود الجهاز مطلوب' }, 400);
+      const store = d1Store(env.DB);
+      const shop = await store.get('shop', device);
+      // a paired device must prove it is that device; one that never paired has nothing to prove
+      if (shop && shop.secret_hash !== await hashToken(String(b.secret || ''))) return json({ error: 'مش مسموح' }, 401);
+      await env.DB.prepare("UPDATE devices SET status='released', note=COALESCE(note,'')||' | released '||? WHERE product=? AND device=?")
+        .bind(new Date().toISOString().slice(0, 10), PRODUCT, device).run();
+      const rows = await env.DB.prepare("SELECT k,v FROM dash_kv WHERE k LIKE 'phone:%'").all();
+      let cut = 0;
+      for (const r of rows.results || []) {
+        let v = {};
+        try { v = JSON.parse(r.v) || {}; } catch { v = {}; }
+        if (v.device !== device || v.revoked_at) continue;
+        v.revoked_at = new Date().toISOString();
+        await env.DB.prepare('UPDATE dash_kv SET v=? WHERE k=?').bind(JSON.stringify(v), r.k).run();
+        cut += 1;
+      }
+      return json({ ok: true, released: device, phones_revoked: cut });
+    }
+
     // ---- admin side
     if (p === '/admin' || p === '/admin/') {
       return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     }
     if (p.startsWith('/api/admin/')) {
-      if (!adminOk(req, url, env)) return json({ error: 'مفتاح الإدارة غلط' }, 401);
+      if (!(await adminOk(req, url, env))) {
+        const who = adminClient(req);
+        const left = await adminLocked(env, who);
+        if (left) return json({ error: 'المحاولات كتير — استنى ' + left + ' دقيقة وجرب تاني' }, 429);
+        return json({ error: 'مفتاح الإدارة غلط' }, 401);
+      }
       if (p === '/api/admin/devices' && req.method === 'GET') {
         const rows = await env.DB.prepare('SELECT * FROM devices ORDER BY status, last_seen DESC LIMIT 500').all();
         return json({ devices: rows.results || [], today: today() });
@@ -285,8 +363,20 @@ export default {
       }
       if (p === '/api/admin/revoke' && req.method === 'POST') {
         const b = await readJson(req);
-        await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
-        return json({ ok: true });
+        const device = String(b.device || '').toUpperCase();
+        await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, device).run();
+        // a revoked licence must not keep a phone able to read that shop
+        const rows = await env.DB.prepare("SELECT k,v FROM dash_kv WHERE k LIKE 'phone:%'").all();
+        let cut = 0;
+        for (const r of rows.results || []) {
+          let v = {};
+          try { v = JSON.parse(r.v) || {}; } catch { v = {}; }
+          if (v.device !== device || v.revoked_at) continue;
+          v.revoked_at = new Date().toISOString();
+          await env.DB.prepare('UPDATE dash_kv SET v=? WHERE k=?').bind(JSON.stringify(v), r.k).run();
+          cut += 1;
+        }
+        return json({ ok: true, phones_revoked: cut });
       }
       if (p === '/api/admin/delete' && req.method === 'POST') {
         const b = await readJson(req);

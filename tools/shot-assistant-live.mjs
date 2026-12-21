@@ -13,13 +13,16 @@ const { createServer } = require('../app/server/api.js');
 const { demoData } = require('./demo-data.mjs');
 const { setSetting } = require('../app/core/db.js');
 const dash = require('../app/core/dashboard.js');
+const license = require('../app/core/license.js');
+// a fixed demo device code, so this harness can pair once and keep its licence on the relay
+license.deviceCode = () => 'SRCF-DEMO-2345-6789-2345';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const OUT = path.join(ROOT, 'shots');
 const PORT = 4182, CDP = 9338, RELAY = 'https://smartrescafe-licences.gym-software.workers.dev';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const dbFile = path.join(ROOT, 'data', 'assistant-live.db');
+const dbFile = path.join(ROOT, 'data', 'assistant-live2.db');
 // the same database is reused between runs so the paired device keeps its secret
 if (!fs.existsSync(dbFile)) for (const f of [dbFile + '-wal', dbFile + '-shm']) fs.rmSync(f, { force: true });
 const r = demoData(dbFile);

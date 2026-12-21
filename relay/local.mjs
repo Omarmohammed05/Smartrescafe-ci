@@ -113,6 +113,20 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
       });
     }
 
+    if (path === '/api/licence/release' && method === 'POST') {
+      const device = String((body && body.device) || '').toUpperCase();
+      if (!device) return { status: 400, body: { error: 'كود الجهاز مطلوب' } };
+      const shop = await store.get('shop', device);
+      if (shop && shop.secret_hash !== await hash(String((body && body.secret) || ''))) return { status: 401, body: { error: 'مش مسموح' } };
+      const row = rows.get(key('smartrescafe', device));
+      if (row) row.status = 'released';
+      let cut = 0;
+      for (const [k, v] of bucket('phone')) {
+        if (v.device === device && !v.revoked_at) { bucket('phone').set(k, { ...v, revoked_at: nowIso }); cut += 1; }
+      }
+      return { status: 200, body: { ok: true, released: device, phones_revoked: cut } };
+    }
+
     if (path.startsWith('/api/dash/')) {
       return dashRoute({ store, hash, now: now(), body: body || {}, path, method });
     }
@@ -124,8 +138,20 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
     if (path === '/admin') return { status: 200, html: '<!doctype html><title>relay</title><h1>relay admin</h1>' };
 
     if (path.startsWith('/api/admin/')) {
+      // the same rule as the worker: five misses and this caller waits fifteen minutes
+      const who = String(headers['x-admin-token-ip'] || 'local');
+      const lock = await store.get('adminfail', who);
+      if (lock && lock.until && new Date(lock.until) > now()) {
+        return { status: 429, body: { error: 'المحاولات كتير — استنى شوية وجرب تاني' } };
+      }
       const token = headers['x-admin-token'] || '';
-      if (token !== adminToken) return { status: 401, body: { error: 'مفتاح الإدارة غلط' } };
+      if (token !== adminToken) {
+        const v = { fails: ((lock && lock.fails) || 0) + 1 };
+        if (v.fails >= 5) { v.until = new Date(now().getTime() + 15 * 60e3).toISOString(); v.fails = 0; }
+        await store.put('adminfail', who, v);
+        return { status: 401, body: { error: 'مفتاح الإدارة غلط' } };
+      }
+      await store.del('adminfail', who);
       if (path === '/api/admin/devices') return { status: 200, body: { devices: [...rows.values()], today: today(now()) } };
       if (path === '/api/admin/approve') {
         const row = rows.get(key('smartrescafe', String(body.device || '').toUpperCase()));
@@ -153,9 +179,15 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
           key: keyName(), filename: 'smartrescafe-' + c.device + '.src' } };
       }
       if (path === '/api/admin/revoke') {
-        const row = rows.get(key('smartrescafe', String(body.device || '').toUpperCase()));
+        const device = String(body.device || '').toUpperCase();
+        const row = rows.get(key('smartrescafe', device));
         if (row) row.status = 'revoked';
-        return { status: 200, body: { ok: true } };
+        // a revoked licence must not leave a paired phone able to read that shop
+        let cut = 0;
+        for (const [k, v] of bucket('phone')) {
+          if (v.device === device && !v.revoked_at) { bucket('phone').set(k, { ...v, revoked_at: nowIso }); cut += 1; }
+        }
+        return { status: 200, body: { ok: true, phones_revoked: cut } };
       }
       if (path === '/api/admin/delete') {
         rows.delete(key('smartrescafe', String(body.device || '').toUpperCase()));

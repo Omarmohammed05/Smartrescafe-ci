@@ -1232,11 +1232,14 @@ async function screenPrinters() {
 async function screenLicense() {
   const lic = await api('/license');
   const rel = await api('/license/relay').catch(() => ({ relay: {} }));
-  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
+  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح', moved: 'منسوخة من جهاز تاني', released: 'الترخيص اتنقل' };
   const html = `<div class="strip"><span class="stat">الحالة <b>${stateAr[lic.mode] || lic.mode}</b></span>
     <span class="stat">أيام متبقية <b>${lic.daysLeft == null ? '—' : lic.daysLeft}</b></span><div class="spacer"></div>
     <span style="font-size:12px;font-weight:700">Smart ResCafe ${esc(lic.version)}</span></div>
-  <div class="page"><div class="grid2">
+  <div class="page">
+    ${lic.mode === 'moved' ? `<div class="note bad" style="margin-bottom:10px">النسخة دي كانت متسطبة على جهاز تاني (${esc(lic.movedFrom || '')}). الترخيص بتاع الجهاز التاني مش بيمشي هنا، والكتابة مقفولة لحد ما تفعّل الجهاز ده. لو ده نقل حقيقي، اضغط «انقل الترخيص» على الجهاز القديم الأول عشان المقعد يتفضّى.</div>` : ''}
+    ${lic.mode === 'released' ? `<div class="note" style="margin-bottom:10px">الترخيص اتفكّ من الجهاز ده واتفضّى المقعد. فعّل الجهاز الجديد بالكود اللي تحت.</div>` : ''}
+    <div class="grid2">
     <div class="panel"><h3>تفعيل الترخيص</h3>
       <div style="padding:12px">
         <p style="margin:0 0 6px;font-weight:700;font-size:12px">كود الجهاز</p>
@@ -1249,6 +1252,11 @@ async function screenLicense() {
           <button class="btn ghost" onclick="document.getElementById('file').click()">اختار ملف</button>
         </div>
         <div id="lic-msg" style="margin-top:10px"></div>
+        ${lic.mode === 'licensed' ? `<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:10px">
+          <p style="margin:0 0 6px;font-weight:700;font-size:12px">نقل الترخيص لجهاز تاني</p>
+          <p style="color:var(--muted);font-size:12px;margin:0 0 8px">ده بيفكّ الترخيص من الجهاز ده ويفضّي المقعد، والبرنامج هنا يقفل لحد ما تفعّله تاني.</p>
+          <button class="btn ghost" id="lic-move">انقل الترخيص</button>
+        </div>` : ''}
       </div>
     </div>
     <div class="panel"><h3>الترخيص من السيرفر</h3>
@@ -1289,6 +1297,16 @@ async function screenLicense() {
       await boot();
       setTimeout(() => screenLicense(), 800);
     } catch (e) { $('#lic-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
+  };
+  const mv = $('#lic-move');
+  if (mv) mv.onclick = async () => {
+    if (!confirm('هتفكّ الترخيص من الجهاز ده وتقفل الكتابة هنا. متأكد؟')) return;
+    mv.disabled = true;
+    try {
+      await api('/license/release', { method: 'POST' });
+      await boot();
+      screenLicense();
+    } catch (e) { mv.disabled = false; $('#lic-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
   };
   const relayMsg = (html) => { const el2 = $('#relay-msg'); if (el2) el2.innerHTML = html; };
   const rs = $('#relay-save');
@@ -2243,7 +2261,7 @@ async function screenSettings(tab) {
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
   const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['ai', 'المساعد'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
-  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
+  const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح', moved: 'منسوخة من جهاز تاني', released: 'الترخيص اتنقل' };
   let body = '';
   if (tab === 'profile') {
     body = `<div class="grid2">
