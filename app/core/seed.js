@@ -27,6 +27,8 @@ const DEFAULT_SETTINGS = {
   loyalty_earn_per: 10,
   loyalty_point_value: 0.25,
   delivery_enabled: true,
+  // the assistant is on by default; its key lives on the relay, never in the app
+  assistant_enabled: true,
   reservations_enabled: true,
   receipt_show_driver: true,
   // the relay that is already deployed for this product: online licensing and the owner

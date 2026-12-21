@@ -9,7 +9,7 @@
 //   ADMIN_TOKEN          the password for /admin
 // Binding:
 //   DB  D1 database with relay/schema.sql applied
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT, dashRoute, orderRoute } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, secretToDer, PRODUCT, dashRoute, orderRoute, assistantRoute } from './core.mjs';
 
 const json = (body, code = 200) =>
   new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -79,6 +79,36 @@ function d1Store(db) {
     },
   };
 }
+
+// Where the provider key lives: a wrangler secret on the worker (env.GEMINI_KEY) if one is set,
+// otherwise the key the owner pasted once into /admin, kept in KV. Either way the app never
+// sees it, and the relay is the only thing that talks to Google.
+async function providerKey(env) {
+  if (env.GEMINI_KEY) return String(env.GEMINI_KEY);
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind('config:gemini_key').first();
+  if (!row || !row.v) return '';
+  try { const v = JSON.parse(row.v); return v && v.key ? String(v.key) : ''; } catch { return ''; }
+}
+
+// The provider call lives here and only here: the app sends text and a photo, the relay adds
+// the key. The prompt is fixed so a shop cannot use the key as a general chatbot.
+async function geminiAsk(env, c) {
+  const model = env.GEMINI_MODEL || 'gemini-2.0-flash';
+  const parts = [{ text: ASSISTANT_PROMPT + (c.prompt ? '\n\nطلب المستخدم: ' + c.prompt : '') }];
+  if (c.image) parts.push({ inline_data: { mime_type: c.mime, data: c.image } });
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + (await providerKey(env)), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, maxOutputTokens: 1024 } }),
+  });
+  if (!r.ok) throw new Error('provider ' + r.status);
+  const data = await r.json();
+  const text = (((data.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || '').join('') || '';
+  return { text, model };
+}
+
+const ASSISTANT_PROMPT = `أنت مساعد كاشير كافيه. ردّك JSON فقط بالشكل:
+{"kind":"purchase"|"items"|"answer","supplier":"","date":"","total":0,"lines":[{"name":"","qty":0,"unit":"","price":0}],"answer":""}
+لو الصورة فاتورة مورد، اقرأ البنود والأسعار والإجمالي. لو مش فاتورة، kind=answer واكتب الرد في answer. متخترعش أرقام مش موجودة.`;
 
 export default {
   async fetch(req, env) {
@@ -174,6 +204,24 @@ export default {
         return json({ licence: JSON.stringify({ ...payload, sig }), expires: payload.expires, lifetime: payload.lifetime,
           key: await keyName(env.LICENSE_SIGNING_KEY), filename: 'smartrescafe-' + c.device + '.src' });
       }
+      // the assistant's provider key: the owner pastes it here once, and it never leaves the worker
+      if (p === '/api/admin/assistant-key' && req.method === 'GET') {
+        const k = await providerKey(env);
+        return json({ set: Boolean(k), source: env.GEMINI_KEY ? 'secret' : (k ? 'admin' : 'none'),
+          tail: k ? k.slice(-4) : '', model: env.GEMINI_MODEL || 'gemini-2.0-flash' });
+      }
+      if (p === '/api/admin/assistant-key' && req.method === 'POST') {
+        const b = await readJson(req);
+        const key = String(b.key || '').trim();
+        if (b.clear) {
+          await env.DB.prepare('DELETE FROM dash_kv WHERE k=?').bind('config:gemini_key').run();
+          return json({ ok: true, set: false });
+        }
+        if (!/^[A-Za-z0-9_\-]{20,200}$/.test(key)) return json({ error: 'المفتاح شكله غلط' }, 400);
+        await env.DB.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+          .bind('config:gemini_key', JSON.stringify({ key }), new Date().toISOString()).run();
+        return json({ ok: true, set: true, tail: key.slice(-4) });
+      }
       if (p === '/api/admin/revoke' && req.method === 'POST') {
         const b = await readJson(req);
         await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
@@ -185,6 +233,25 @@ export default {
         return json({ ok: true });
       }
       }
+
+    // ---- the assistant: the key stays here, the app never sees it
+    if (p.startsWith('/api/assistant/')) {
+      const store = d1Store(env.DB);
+      const out = await assistantRoute({
+        store, hash: hashToken, path: p, method: req.method,
+        // usage is a GET, so the shop's credentials ride in the query string
+        body: { ...Object.fromEntries(url.searchParams), ...(await readJson(req)) },
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+        ask: (await providerKey(env)) ? async (c) => geminiAsk(env, c) : null,
+      });
+      return json(out.body, out.status);
+    }
 
     // ---- customer orders: the menu's own token sends them, the shop's paired credentials collect them
     if (p.startsWith('/api/order/')) {
@@ -234,6 +301,17 @@ const ADMIN_HTML = `<!doctype html>
   </div>
   <div id="list">اكتب مفتاح الإدارة واضغط تحديث.</div>
 </div>
+<div class="card">
+  <h1>مفتاح المساعد (جوجل)</h1>
+  <div class="row">
+    <input id="gkey" placeholder="الصق مفتاح Google AI Studio" style="width:420px;direction:ltr" type="password">
+    <button onclick="saveKey()">حفظ المفتاح</button>
+    <button class="grey" onclick="checkKey()">الحالة</button>
+    <button class="red" onclick="clearKey()">مسح</button>
+    <span id="kmsg" style="color:#6B7280;font-size:12px"></span>
+  </div>
+  <p style="color:#6B7280;font-size:12px;margin:0">المفتاح بيتحفظ على السيرفر بس، والبرنامج عند العميل مش شايفه. الاستهلاك بيتحسب لكل محل في اليوم.</p>
+</div>
 <script>
 const el=(id)=>document.getElementById(id);
 const tok=()=>{ const t=el('token').value.trim(); localStorage.setItem('srcf_admin',t); return t; };
@@ -261,6 +339,16 @@ async function issue(device,lifetime){
   a.href=URL.createObjectURL(blob); a.download=d.filename; a.click();
   el('msg').textContent='ملف الترخيص اتنزل: '+d.filename;
 }
+async function checkKey(){
+  try{ const d=await api('assistant-key'); el('kmsg').textContent=d.set?('المفتاح متسجل ('+d.source+') — ينتهي بـ '+d.tail):'مفيش مفتاح متسجل'; }
+  catch(e){ el('kmsg').textContent=e.message; }
+}
+async function saveKey(){
+  const k=el('gkey').value.trim(); if(!k) return;
+  try{ const d=await api('assistant-key',{key:k}); el('gkey').value=''; el('kmsg').textContent='اتحفظ — ينتهي بـ '+d.tail; }
+  catch(e){ el('kmsg').textContent=e.message; }
+}
+async function clearKey(){ if(!confirm('مسح مفتاح المساعد من السيرفر؟')) return; try{ await api('assistant-key',{clear:true}); el('kmsg').textContent='اتمسح'; }catch(e){ el('kmsg').textContent=e.message; } }
 async function load(){
   try{
     const d=await api('devices');

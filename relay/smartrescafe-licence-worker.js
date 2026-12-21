@@ -386,6 +386,56 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
   return { status: 404, body: { error: 'مش موجود' } };
 }
 
+const ASSISTANT_PER_SHOP_DAY = 40;
+
+function cleanAsk(body = {}) {
+  const prompt = String(body.prompt || '').slice(0, 2000);
+  const image = String(body.image || '');
+  // a base64 image, stripped of its data-url prefix, capped so one shop cannot flood the key
+  const data = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
+  if (data && !/^[A-Za-z0-9+/=\s]+$/.test(data)) return { error: 'الصورة مش مقروءة' };
+  if (data.length > 4_000_000) return { error: 'الصورة كبيرة — صوّرها أصغر' };
+  if (!prompt && !data) return { error: 'اكتب سؤالك أو ابعت صورة' };
+  return { prompt, image: data, mime: String(body.mime || 'image/jpeg').slice(0, 40) };
+}
+
+async function assistantRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', shopOf = null, ask = null }) {
+  const iso = now.toISOString();
+
+  if (path === '/api/assistant/ask' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const c = cleanAsk(body);
+    if (c.error) return { status: 400, body: { error: c.error } };
+
+    // one counter per shop per day, so the free key is shared fairly and never run dry by one shop
+    const day = iso.slice(0, 10);
+    const key = 'assistant:' + shop.device + ':' + day;
+    const used = (await store.get('usage', key)) || { count: 0 };
+    if (used.count >= ASSISTANT_PER_SHOP_DAY) {
+      return { status: 429, body: { error: 'وصلت لحد المساعد النهاردة — جرّب بكرة', limit: ASSISTANT_PER_SHOP_DAY } };
+    }
+    let answer;
+    try {
+      answer = ask ? await ask(c) : { text: 'المساعد مش متوصّل بمزوّد لسه', stub: true };
+    } catch (e) {
+      return { status: 502, body: { error: 'المساعد مش راد دلوقتي — جرّب تاني' } };
+    }
+    await store.put('usage', key, { count: used.count + 1, at: iso });
+    return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_SHOP_DAY } };
+  }
+
+  if (path === '/api/assistant/usage' && method === 'GET') {
+    const shop = shopOf ? await shopOf(body) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const day = iso.slice(0, 10);
+    const used = (await store.get('usage', 'assistant:' + shop.device + ':' + day)) || { count: 0 };
+    return { status: 200, body: { used: used.count, limit: ASSISTANT_PER_SHOP_DAY, day } };
+  }
+
+  return { status: 404, body: { error: 'مش موجود' } };
+}
+
 // ---------------------------------------------------------------- phone dashboard page
 const DASH_HTML = "<!doctype html>\n<html lang=\"ar\" dir=\"rtl\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<meta name=\"theme-color\" content=\"#1F2430\">\n<title>لوحة المحل</title>\n<style>\n  :root { --navy:#1F2430; --navy2:#2A3040; --gold:#E8B23A; --green:#2E9E5B; --red:#D8232B; --ink:#111827; }\n  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }\n  body { margin:0; background:#F4F5F8; color:var(--ink); font-family:-apple-system,\"Segoe UI\",Tahoma,Arial,sans-serif; }\n  header { background:var(--navy); color:#fff; padding:14px 16px; display:flex; align-items:center; gap:10px; position:sticky; top:0; z-index:5; }\n  header b { font-size:15px; }\n  header .sp { flex:1; }\n  header button { background:none; border:1px solid rgba(255,255,255,.25); color:#fff; border-radius:8px; padding:5px 9px; font-size:12px; }\n  .wrap { padding:12px; max-width:560px; margin:0 auto; }\n  .card { background:#fff; border-radius:12px; padding:12px; margin-bottom:10px; box-shadow:0 1px 2px rgba(16,24,40,.06); }\n  .kpis { display:grid; grid-template-columns:1fr 1fr; gap:10px; }\n  .kpi { background:#fff; border-radius:12px; padding:12px; }\n  .kpi span { display:block; font-size:11.5px; color:#6B7280; margin-bottom:4px; }\n  .kpi b { font-size:20px; }\n  .row { display:flex; justify-content:space-between; align-items:center; padding:8px 0; border-bottom:1px solid #EEF0F4; font-size:13px; }\n  .row:last-child { border-bottom:none; }\n  .muted { color:#6B7280; font-size:11.5px; }\n  .tabs { display:flex; gap:6px; margin-bottom:10px; overflow-x:auto; }\n  .tabs button { flex:0 0 auto; border:1px solid #D9DCE6; background:#fff; border-radius:20px; padding:7px 13px; font-size:12.5px; font-weight:700; color:#3A4051; }\n  .tabs button.on { background:var(--navy); color:#fff; border-color:var(--navy); }\n  .pill { border-radius:20px; padding:2px 8px; font-size:11px; font-weight:700; }\n  .pill.new { background:#FDECEC; color:#B4242B; }\n  .pill.ready { background:#E9F7EF; color:#2E7D46; }\n  .pill.prep { background:#FFF6E0; color:#8A5B00; }\n  .pair { padding:26px 16px; }\n  .pair h1 { font-size:19px; margin:0 0 6px; }\n  .pair p { color:#6B7280; font-size:13px; margin:0 0 18px; line-height:1.6; }\n  input.code { width:100%; font-size:30px; letter-spacing:12px; text-align:center; padding:14px; border:1px solid #D9DCE6; border-radius:12px; direction:ltr; font-weight:800; }\n  button.go { width:100%; margin-top:12px; background:var(--green); color:#fff; border:none; border-radius:12px; padding:14px; font-size:15px; font-weight:800; }\n  button.ghost { background:#fff; border:1px solid #D9DCE6; color:#3A4051; border-radius:10px; padding:8px 12px; font-size:12.5px; font-weight:700; }\n  .err { background:#FDECEC; color:#B4242B; border-radius:10px; padding:10px; font-size:12.5px; margin-top:10px; }\n  .ok { background:#E9F7EF; color:#2E7D46; border-radius:10px; padding:10px; font-size:12.5px; }\n  .ltr { direction:ltr; unicode-bidi:isolate; }\n  footer { text-align:center; color:#9AA0AE; font-size:11px; padding:14px 0 26px; }\n</style>\n</head>\n<body>\n<header>\n  <b id=\"shop\">لوحة المحل</b>\n  <span class=\"sp\"></span>\n  <button id=\"refresh\" style=\"display:none\">تحديث</button>\n  <button id=\"unlink\" style=\"display:none\">فصل</button>\n</header>\n\n<div id=\"pair\" class=\"wrap pair\" style=\"display:none\">\n  <h1>اربط الموبايل بالمحل</h1>\n  <p>افتح البرنامج على جهاز الكاشير، وروح للإعدادات ← لوحة المالك، وهات الكود الستة أرقام.</p>\n  <input id=\"code\" class=\"code\" inputmode=\"numeric\" maxlength=\"6\" placeholder=\"000000\" autocomplete=\"one-time-code\">\n  <button class=\"go\" id=\"dopair\">ربط</button>\n  <div id=\"pair-msg\"></div>\n</div>\n\n<div id=\"main\" class=\"wrap\" style=\"display:none\">\n  <div class=\"tabs\">\n    <button data-tab=\"summary\" class=\"on\">نظرة عامة</button>\n    <button data-tab=\"orders\">الطلبات</button>\n    <button data-tab=\"stock\">المخزون</button>\n    <button data-tab=\"complaints\">الشكاوى</button>\n  </div>\n  <div id=\"view\"></div>\n  <div id=\"msg\"></div>\n</div>\n\n<footer>Smart ResCafe · لوحة المالك</footer>\n\n<script>\nconst $ = (s) => document.querySelector(s);\nconst KEY = 'srcf_dash_token';\nconst money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);\nconst esc = (s) => String(s == null ? '' : s).replace(/[&<>\"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;' }[c]));\n// Arabic lays a line out right-to-left: isolate every digit run so a phone or a price reads\n// in the order it was typed, the same rule the app and the receipt follow.\nconst BIDI = /[0-9]+(?:[.,:\\/-][0-9]+)*(?: [0-9]+(?:[.,:\\/-][0-9]+)*)*/g;\nconst bidi = (v) => esc(v).replace(BIDI, (m) => '\\u2066' + m + '\\u2069');\n// an invoice number is \"#\" plus digits: the two have to be isolated together, or the hash\n// is treated as neutral and lands on the wrong side of the number\nconst tag = (n) => '\\u2066#' + esc(String(n)) + '\\u2069';\nconst sleep = (ms) => new Promise((r) => setTimeout(r, ms));\nlet token = localStorage.getItem(KEY) || '';\nlet tab = 'summary';\n\nasync function post(path, body) {\n  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });\n  return r.json().catch(() => ({ error: 'رد غير مفهوم' }));\n}\n\nasync function ask(path, params) {\n  const first = await post('/api/dash/ask', { token, path, params });\n  if (first.error) { if (/اتلغت|الجلسة/.test(first.error)) unlink(); throw new Error(first.error); }\n  for (let i = 0; i < 26; i++) {\n    await sleep(700);\n    const s = await post('/api/dash/result', { token, id: first.id });\n    if (s.error) { if (/اتلغت|الجلسة/.test(s.error)) unlink(); throw new Error(s.error); }\n    if (s.status === 'ok') {\n      if (s.body && s.body.ok) return s.body.data;\n      throw new Error((s.body && s.body.error) || 'المحل مردّش');\n    }\n    if (s.status === 'timeout') throw new Error('جهاز المحل مش بيرد — اتأكد إن البرنامج مفتوح واللوحة شغالة');\n  }\n  throw new Error('المحل اتأخر في الرد');\n}\n\nfunction unlink() {\n  localStorage.removeItem(KEY);\n  token = '';\n  $('#main').style.display = 'none';\n  $('#pair').style.display = '';\n  $('#refresh').style.display = 'none';\n  $('#unlink').style.display = 'none';\n}\n\nasync function pair() {\n  const code = ($('#code').value || '').replace(/\\D/g, '');\n  if (code.length !== 6) { $('#pair-msg').innerHTML = '<div class=\"err\">الكود ٦ أرقام</div>'; return; }\n  $('#dopair').disabled = true;\n  const r = await post('/api/dash/pair', { code, phone_id: localStorage.getItem('srcf_phone_id') || '', name: navigator.platform || 'موبايل' });\n  $('#dopair').disabled = false;\n  if (r.error) { $('#pair-msg').innerHTML = '<div class=\"err\">' + esc(r.error) + '</div>'; return; }\n  token = r.token;\n  localStorage.setItem(KEY, token);\n  if (r.shop) $('#shop').textContent = r.shop;\n  $('#pair').style.display = 'none';\n  $('#main').style.display = '';\n  $('#refresh').style.display = '';\n  $('#unlink').style.display = '';\n  load();\n}\n\nfunction renderSummary(d) {\n  $('#shop').textContent = d.shop || 'لوحة المحل';\n  const k = (label, value, color) => '<div class=\"kpi\"><span>' + label + '</span><b style=\"color:' + (color || 'var(--ink)') + '\">' + value + '</b></div>';\n  return '<div class=\"kpis\">' +\n    k('مبيعات النهاردة', money(d.today.total)) +\n    k('فواتير النهاردة', bidi(String(d.today.orders))) +\n    k('متوسط الفاتورة', money(d.today.avg)) +\n    k('طلبات مفتوحة', bidi(String(d.open.orders)), d.open.orders ? 'var(--red)' : '') +\n    '</div>' +\n    '<div class=\"card\" style=\"margin-top:10px\"><b style=\"font-size:13px\">المطبخ دلوقتي</b>' +\n      '<div class=\"row\"><span><span class=\"pill new\">جديد</span> مستني يبدأ</span><b>' + bidi(String(d.kitchen.new)) + '</b></div>' +\n      '<div class=\"row\"><span><span class=\"pill prep\">بيتجهز</span></span><b>' + bidi(String(d.kitchen.preparing)) + '</b></div>' +\n      '<div class=\"row\"><span><span class=\"pill ready\">جاهز</span></span><b>' + bidi(String(d.kitchen.ready)) + '</b></div>' +\n    '</div>' +\n    '<div class=\"card\"><b style=\"font-size:13px\">اللي محتاج انتباه</b>' +\n      '<div class=\"row\"><span>مواد قربت تخلص</span><b style=\"color:' + (d.low_stock ? 'var(--red)' : 'inherit') + '\">' + bidi(String(d.low_stock)) + '</b></div>' +\n      '<div class=\"row\"><span>شكاوى مفتوحة</span><b style=\"color:' + (d.complaints ? 'var(--red)' : 'inherit') + '\">' + bidi(String(d.complaints)) + '</b></div>' +\n      '<div class=\"row\"><span>الوردية</span><b>' + (d.shift.open ? 'مفتوحة من ' + bidi(String(d.shift.since).slice(11, 16)) : 'مقفولة') + '</b></div>' +\n    '</div>' +\n    '<div class=\"card\"><b style=\"font-size:13px\">آخر الفواتير</b>' +\n      (d.last_invoices.length ? d.last_invoices.map((o) => '<div class=\"row\"><span>' + tag(o.number || o.id) + ' <span class=\"muted\">' + bidi(String(o.at).slice(11, 16)) + '</span></span><b>' + money(o.total) + '</b></div>').join('') : '<div class=\"muted\">مفيش فواتير النهاردة</div>') +\n    '</div>' +\n    '<div class=\"muted\" style=\"text-align:center\">آخر تحديث ' + bidi(String(d.at).slice(11, 19)) + '</div>';\n}\n\nfunction renderOrders(list) {\n  if (!list.length) return '<div class=\"card muted\">مفيش طلبات مفتوحة</div>';\n  return '<div class=\"card\">' + list.map((o) => '<div class=\"row\"><span>' + tag(o.number || o.id) +\n    ' <span class=\"muted\">' + (o.table_name ? esc(o.table_name) : esc(o.type)) + ' · ' + bidi(String(o.created_at).slice(11, 16)) + '</span></span><b>' + money(o.total) + '</b></div>').join('') + '</div>';\n}\n\nfunction renderStock(list) {\n  if (!list.length) return '<div class=\"card ok\">كل المواد فوق الحد الأدنى</div>';\n  return '<div class=\"card\">' + list.map((s) => '<div class=\"row\"><span>' + esc(s.name) + ' <span class=\"muted\">' + esc(s.unit) + '</span></span><b style=\"color:var(--red)\">' + bidi(String(s.qty)) + ' / ' + bidi(String(s.min)) + '</b></div>').join('') + '</div>';\n}\n\nfunction renderComplaints(list) {\n  if (!list.length) return '<div class=\"card muted\">مفيش شكاوى مفتوحة</div>';\n  return list.map((c) => '<div class=\"card\"><b>' + esc(c.name || 'بدون اسم') + '</b> <span class=\"muted\">' + bidi(String(c.at).slice(0, 16)) + '</span>' +\n    '<p style=\"font-size:13px;margin:8px 0\">' + esc(c.text) + '</p>' +\n    '<button class=\"ghost\" data-close=\"' + bidi(String(c.id)) + '\">اقفلها</button></div>').join('');\n}\n\nasync function load() {\n  if (!token) return;\n  try {\n    const data = await ask(tab === 'summary' ? 'summary' : tab);\n    $('#msg').innerHTML = '';\n    $('#view').innerHTML = tab === 'summary' ? renderSummary(data)\n      : tab === 'orders' ? renderOrders(data)\n        : tab === 'stock' ? renderStock(data)\n          : renderComplaints(data);\n    document.querySelectorAll('[data-close]').forEach((b) => b.onclick = async () => {\n      b.disabled = true;\n      try { await ask('close_complaint', { id: Number(b.dataset.close) }); await load(); }\n      catch (e) { $('#msg').innerHTML = '<div class=\"err\">' + esc(e.message) + '</div>'; b.disabled = false; }\n    });\n  } catch (e) {\n    $('#msg').innerHTML = '<div class=\"err\">' + esc(e.message) + '</div>';\n  }\n}\n\ndocument.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => {\n  tab = b.dataset.tab;\n  document.querySelectorAll('[data-tab]').forEach((x) => x.classList.toggle('on', x === b));\n  load();\n});\n$('#dopair').onclick = pair;\n$('#refresh').onclick = load;\n$('#unlink').onclick = unlink;\n$('#code').addEventListener('keydown', (e) => { if (e.key === 'Enter') pair(); });\n\nif (token) {\n  $('#main').style.display = '';\n  $('#refresh').style.display = '';\n  $('#unlink').style.display = '';\n  load();\n} else {\n  $('#pair').style.display = '';\n  setTimeout(() => $('#code').focus(), 300);\n}\n// a phone left open on the counter keeps itself current\nsetInterval(() => { if (token && document.visibilityState === 'visible') load(); }, 8000);\n</script>\n</body>\n</html>\n";
 
@@ -470,6 +520,36 @@ function d1Store(db) {
     },
   };
 }
+
+// Where the provider key lives: a wrangler secret on the worker (env.GEMINI_KEY) if one is set,
+// otherwise the key the owner pasted once into /admin, kept in KV. Either way the app never
+// sees it, and the relay is the only thing that talks to Google.
+async function providerKey(env) {
+  if (env.GEMINI_KEY) return String(env.GEMINI_KEY);
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind('config:gemini_key').first();
+  if (!row || !row.v) return '';
+  try { const v = JSON.parse(row.v); return v && v.key ? String(v.key) : ''; } catch { return ''; }
+}
+
+// The provider call lives here and only here: the app sends text and a photo, the relay adds
+// the key. The prompt is fixed so a shop cannot use the key as a general chatbot.
+async function geminiAsk(env, c) {
+  const model = env.GEMINI_MODEL || 'gemini-2.0-flash';
+  const parts = [{ text: ASSISTANT_PROMPT + (c.prompt ? '\n\nطلب المستخدم: ' + c.prompt : '') }];
+  if (c.image) parts.push({ inline_data: { mime_type: c.mime, data: c.image } });
+  const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent?key=' + (await providerKey(env)), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, maxOutputTokens: 1024 } }),
+  });
+  if (!r.ok) throw new Error('provider ' + r.status);
+  const data = await r.json();
+  const text = (((data.candidates || [])[0] || {}).content || {}).parts?.map((p) => p.text || '').join('') || '';
+  return { text, model };
+}
+
+const ASSISTANT_PROMPT = `أنت مساعد كاشير كافيه. ردّك JSON فقط بالشكل:
+{"kind":"purchase"|"items"|"answer","supplier":"","date":"","total":0,"lines":[{"name":"","qty":0,"unit":"","price":0}],"answer":""}
+لو الصورة فاتورة مورد، اقرأ البنود والأسعار والإجمالي. لو مش فاتورة، kind=answer واكتب الرد في answer. متخترعش أرقام مش موجودة.`;
 
 export default {
   async fetch(req, env) {
@@ -565,6 +645,24 @@ export default {
         return json({ licence: JSON.stringify({ ...payload, sig }), expires: payload.expires, lifetime: payload.lifetime,
           key: await keyName(env.LICENSE_SIGNING_KEY), filename: 'smartrescafe-' + c.device + '.src' });
       }
+      // the assistant's provider key: the owner pastes it here once, and it never leaves the worker
+      if (p === '/api/admin/assistant-key' && req.method === 'GET') {
+        const k = await providerKey(env);
+        return json({ set: Boolean(k), source: env.GEMINI_KEY ? 'secret' : (k ? 'admin' : 'none'),
+          tail: k ? k.slice(-4) : '', model: env.GEMINI_MODEL || 'gemini-2.0-flash' });
+      }
+      if (p === '/api/admin/assistant-key' && req.method === 'POST') {
+        const b = await readJson(req);
+        const key = String(b.key || '').trim();
+        if (b.clear) {
+          await env.DB.prepare('DELETE FROM dash_kv WHERE k=?').bind('config:gemini_key').run();
+          return json({ ok: true, set: false });
+        }
+        if (!/^[A-Za-z0-9_\-]{20,200}$/.test(key)) return json({ error: 'المفتاح شكله غلط' }, 400);
+        await env.DB.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+          .bind('config:gemini_key', JSON.stringify({ key }), new Date().toISOString()).run();
+        return json({ ok: true, set: true, tail: key.slice(-4) });
+      }
       if (p === '/api/admin/revoke' && req.method === 'POST') {
         const b = await readJson(req);
         await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
@@ -576,6 +674,25 @@ export default {
         return json({ ok: true });
       }
       }
+
+    // ---- the assistant: the key stays here, the app never sees it
+    if (p.startsWith('/api/assistant/')) {
+      const store = d1Store(env.DB);
+      const out = await assistantRoute({
+        store, hash: hashToken, path: p, method: req.method,
+        // usage is a GET, so the shop's credentials ride in the query string
+        body: { ...Object.fromEntries(url.searchParams), ...(await readJson(req)) },
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+        ask: (await providerKey(env)) ? async (c) => geminiAsk(env, c) : null,
+      });
+      return json(out.body, out.status);
+    }
 
     // ---- customer orders: the menu's own token sends them, the shop's paired credentials collect them
     if (p.startsWith('/api/order/')) {
@@ -625,6 +742,17 @@ const ADMIN_HTML = `<!doctype html>
   </div>
   <div id="list">اكتب مفتاح الإدارة واضغط تحديث.</div>
 </div>
+<div class="card">
+  <h1>مفتاح المساعد (جوجل)</h1>
+  <div class="row">
+    <input id="gkey" placeholder="الصق مفتاح Google AI Studio" style="width:420px;direction:ltr" type="password">
+    <button onclick="saveKey()">حفظ المفتاح</button>
+    <button class="grey" onclick="checkKey()">الحالة</button>
+    <button class="red" onclick="clearKey()">مسح</button>
+    <span id="kmsg" style="color:#6B7280;font-size:12px"></span>
+  </div>
+  <p style="color:#6B7280;font-size:12px;margin:0">المفتاح بيتحفظ على السيرفر بس، والبرنامج عند العميل مش شايفه. الاستهلاك بيتحسب لكل محل في اليوم.</p>
+</div>
 <script>
 const el=(id)=>document.getElementById(id);
 const tok=()=>{ const t=el('token').value.trim(); localStorage.setItem('srcf_admin',t); return t; };
@@ -652,6 +780,16 @@ async function issue(device,lifetime){
   a.href=URL.createObjectURL(blob); a.download=d.filename; a.click();
   el('msg').textContent='ملف الترخيص اتنزل: '+d.filename;
 }
+async function checkKey(){
+  try{ const d=await api('assistant-key'); el('kmsg').textContent=d.set?('المفتاح متسجل ('+d.source+') — ينتهي بـ '+d.tail):'مفيش مفتاح متسجل'; }
+  catch(e){ el('kmsg').textContent=e.message; }
+}
+async function saveKey(){
+  const k=el('gkey').value.trim(); if(!k) return;
+  try{ const d=await api('assistant-key',{key:k}); el('gkey').value=''; el('kmsg').textContent='اتحفظ — ينتهي بـ '+d.tail; }
+  catch(e){ el('kmsg').textContent=e.message; }
+}
+async function clearKey(){ if(!confirm('مسح مفتاح المساعد من السيرفر؟')) return; try{ await api('assistant-key',{clear:true}); el('kmsg').textContent='اتمسح'; }catch(e){ el('kmsg').textContent=e.message; } }
 async function load(){
   try{
     const d=await api('devices');

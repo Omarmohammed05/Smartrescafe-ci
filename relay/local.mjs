@@ -4,7 +4,7 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, dashRoute, orderRoute } from './core.mjs';
+import { canonical, buildPayload, decide, renewIfNeeded, cleanRequest, today, dashRoute, orderRoute, assistantRoute } from './core.mjs';
 
 export function createRelay({ privateKey, adminToken = 'admin', now = () => new Date() } = {}) {
   const rows = new Map();
@@ -79,6 +79,35 @@ export function createRelay({ privateKey, adminToken = 'admin', now = () => new 
           if (!shop || shop.secret_hash !== await hash(String((b && b.secret) || ''))) return null;
           return { device };
         },
+      });
+    }
+
+    if (path.startsWith('/api/assistant/')) {
+      const qs = path.includes('?') ? path.slice(path.indexOf('?') + 1) : '';
+      const clean = path.split('?')[0];
+      const query = Object.fromEntries(new URLSearchParams(qs));
+      return assistantRoute({
+        store, hash, path: clean, method, body: { ...query, ...(body || {}) },
+        shopOf: async (b) => {
+          const device = String((b && b.device) || '').toUpperCase();
+          if (!device) return null;
+          const shop = await store.get('shop', device);
+          if (!shop || shop.secret_hash !== await hash(String((b && b.secret) || ''))) return null;
+          return { device };
+        },
+        // the harness has no provider key: it answers with a fixed invoice so the screens and the
+        // approval path can be tried offline. The deployed worker calls Google for real.
+        ask: async (c) => ({ text: JSON.stringify({
+          kind: c.image ? 'purchase' : 'answer',
+          supplier: c.image ? 'شركة الألبان المتحدة' : '',
+          date: now().toISOString().slice(0, 10),
+          lines: c.image ? [
+            { name: 'لبن', qty: 12, unit: 'كرتونة', price: 25 },
+            { name: 'سكر', qty: 6, unit: 'شيكارة', price: 40 },
+            { name: 'بن', qty: 4, unit: 'كجم', price: 180 },
+          ] : [],
+          answer: c.image ? '' : 'دي نسخة تجريبية من غير مفتاح مزوّد — المساعد الحقيقي على السيرفر.',
+        }), stub: true }),
       });
     }
 

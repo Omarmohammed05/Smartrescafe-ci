@@ -46,6 +46,9 @@ function permFor(method, p) {
   if (p.startsWith('/api/dashboard-phone')) return 'settings';
   if (p.startsWith('/api/remote')) return 'settings';
   if (p.startsWith('/api/branch')) return 'settings';
+  // asking is open to any signed-in user; what an answer may write is checked when it is approved
+  if (p.startsWith('/api/assistant/ask')) return null;
+  if (p.startsWith('/api/assistant/apply')) return null;
   if (p === '/api/pair' || p === '/pair') return null;
   if (p.startsWith('/api/expenses')) return write ? 'closing' : null;
   if (p.startsWith('/api/zones') || p.startsWith('/api/drivers')) return 'delivery';
@@ -1170,6 +1173,32 @@ function createServer(opts = {}) {
         try { registered = await online.registerBranch(db); } catch (e) { registered = { error: e.message }; }
         const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
         return json(res, 200, { token: tok, url: base ? base + '/m/' + tok : '/m/' + tok, registered });
+      }
+
+      // ---- the assistant: the photo goes to the relay, the proposal comes back for approval
+      if (p === '/api/assistant/ask' && req.method === 'POST') {
+        const b = await readBody(req);
+        try {
+          const out = await require('../core/assistant').ask(db, { prompt: b.prompt, image: b.image, mime: b.mime });
+          audit(db, user.id, 'assistant_ask', 'assistant', null, { kind: out.proposal && out.proposal.kind, photo: Boolean(b.image) });
+          return json(res, 200, out);
+        } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+      if (p === '/api/assistant/usage' && req.method === 'GET') {
+        try { return json(res, 200, await require('../core/assistant').usage(db)); }
+        catch (e) { return json(res, 400, { error: e.message, used: null, limit: null, off: true }); }
+      }
+      if (p === '/api/assistant/apply' && req.method === 'POST') {
+        const b = await readBody(req);
+        // the assistant acts with the asking user's own rights: what it writes needs that perm
+        const kind = String((b.proposal && b.proposal.kind) || '');
+        const need = kind === 'items' ? 'menu' : kind === 'purchase' ? 'purchases' : null;
+        if (!need) return json(res, 400, { error: 'مفيش حاجة تتعتمد' });
+        if (!can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+        try {
+          const out = require('../core/assistant').apply(db, user.id, b.proposal, audit, user.name);
+          return json(res, 200, out);
+        } catch (e) { return json(res, 400, { error: e.message }); }
       }
 
       // ---- what the shop is told about while it works

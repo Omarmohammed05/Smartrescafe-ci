@@ -276,3 +276,56 @@ input[dir="ltr"],textarea[dir="ltr"]{direction:ltr;text-align:right;unicode-bidi
 /* the kitchen's status, shown on the counter's line */
 .row .kstat{font-size:10px;font-weight:800;color:#B8891B;margin-inline-start:6px}
 .row .kstat:empty{display:none}
+
+/* ------------------------------------------------------------------ the assistant */
+/* One floating button, bottom-left so it clears the rail on the right in RTL. */
+.assist-fab{
+  position:fixed; inset-inline-end:74px; bottom:44px; width:52px; height:52px; border-radius:50%;
+  background:linear-gradient(160deg,var(--gold-2),var(--gold)); color:#241E08; z-index:60;
+  display:grid; place-items:center; box-shadow:0 8px 22px rgba(0,0,0,.38); border:2px solid rgba(255,255,255,.5);
+}
+.assist-fab svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8}
+.assist-fab:hover{transform:translateY(-1px)}
+.assist-fab.on{background:linear-gradient(160deg,#5A4FB8,var(--purple)); color:#fff}
+#assist-root{position:fixed;inset-inline-end:74px;bottom:104px;z-index:61}
+
+.as-panel{
+  width:392px; max-height:min(72vh,620px); background:var(--paper); border-radius:14px;
+  box-shadow:0 24px 60px rgba(0,0,0,.45); display:flex; flex-direction:column; overflow:hidden;
+  border:1px solid rgba(0,0,0,.12);
+}
+.as-panel header{
+  display:flex; align-items:center; gap:8px; padding:10px 12px; background:var(--navy); color:#fff;
+}
+.as-title{display:flex;align-items:center;gap:6px;font-weight:800;font-size:13.5px}
+.as-title svg{width:17px;height:17px;fill:none;stroke:var(--gold-2);stroke-width:1.8}
+.as-quota{margin-inline-start:auto;font-size:11px;color:#C9C4E4;background:rgba(255,255,255,.1);padding:3px 8px;border-radius:9px}
+.as-panel header .x{background:none;border:0;color:#fff;font-size:20px;line-height:1;padding:0 2px}
+.as-body{padding:12px;overflow:auto;display:flex;flex-direction:column;gap:10px;background:#F7F8FB;flex:1}
+.as-hint{color:var(--muted);font-size:12.5px;line-height:1.7;background:#fff;border:1px dashed var(--line);border-radius:10px;padding:12px}
+.as-msg{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+.as-msg.me{align-items:flex-end}
+.as-bubble{background:#fff;border:1px solid var(--line);border-radius:12px;padding:9px 12px;font-size:13px;line-height:1.7;max-width:88%;white-space:pre-wrap;user-select:text}
+.as-msg.me .as-bubble{background:var(--purple);color:#fff;border-color:transparent}
+.as-bubble.bad{background:#FDECEC;border-color:#F3C4C4;color:#A3121A}
+.as-bubble.typing{color:var(--muted)}
+.as-thumb{width:120px;height:90px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
+.as-card{width:100%;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:var(--shadow)}
+.as-card-h{background:var(--cream);color:#5A4A08;font-weight:800;font-size:12.5px;padding:8px 12px;border-bottom:1px solid #E8DCA6}
+.as-card-h.muted{background:#F1F0F4;color:var(--muted);border:0}
+.as-card.done .as-card-h{background:#E4F6EB;color:#1E6B3D;border-bottom-color:#BEE6CD}
+.as-card-body{padding:10px 12px}
+.as-lines{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}
+.as-lines th{background:#F4F5F8;font-size:11px;padding:5px;text-align:right;border-bottom:1px solid var(--line)}
+.as-lines td{padding:5px;border-bottom:1px solid #EEF0F5}
+.as-note{font-size:11.5px;color:var(--muted);margin:8px 0}
+.as-card-btns{display:flex;gap:8px}
+.as-card .kv{padding:4px 0}
+.as-card .kv.total{border-top:1px dashed var(--line);margin-top:6px;padding-top:8px;font-size:14px}
+.as-foot{border-top:1px solid var(--line);background:#fff;padding:8px}
+.as-photo{display:flex;align-items:center;gap:8px;background:#F4F5F8;border-radius:8px;padding:6px;margin-bottom:8px}
+.as-photo img{width:44px;height:34px;object-fit:cover;border-radius:5px}
+.as-photo span{font-size:11px;color:var(--muted);flex:1}
+.as-input{display:flex;gap:6px;align-items:center}
+.as-input input{flex:1;padding:9px 11px;border:1px solid var(--line);border-radius:8px;font-size:13px;user-select:text}
+.as-input .btn{padding:8px 12px}

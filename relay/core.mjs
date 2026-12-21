@@ -415,3 +415,58 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
 
   return { status: 404, body: { error: 'مش موجود' } };
 }
+
+
+// ---------------------------------------------------------------- the in-app assistant
+// The shop photographs a supplier invoice and the assistant turns it into a purchase the user
+// confirms. The provider key lives here on the relay as a secret, never in the app: the app
+// sends the photo, the relay adds the key and enforces the shop's daily allowance.
+export const ASSISTANT_PER_SHOP_DAY = 40;
+
+export function cleanAsk(body = {}) {
+  const prompt = String(body.prompt || '').slice(0, 2000);
+  const image = String(body.image || '');
+  // a base64 image, stripped of its data-url prefix, capped so one shop cannot flood the key
+  const data = image.includes(',') ? image.slice(image.indexOf(',') + 1) : image;
+  if (data && !/^[A-Za-z0-9+/=\s]+$/.test(data)) return { error: 'الصورة مش مقروءة' };
+  if (data.length > 4_000_000) return { error: 'الصورة كبيرة — صوّرها أصغر' };
+  if (!prompt && !data) return { error: 'اكتب سؤالك أو ابعت صورة' };
+  return { prompt, image: data, mime: String(body.mime || 'image/jpeg').slice(0, 40) };
+}
+
+export async function assistantRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', shopOf = null, ask = null }) {
+  const iso = now.toISOString();
+
+  if (path === '/api/assistant/ask' && method === 'POST') {
+    const shop = shopOf ? await shopOf(body) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const c = cleanAsk(body);
+    if (c.error) return { status: 400, body: { error: c.error } };
+
+    // one counter per shop per day, so the free key is shared fairly and never run dry by one shop
+    const day = iso.slice(0, 10);
+    const key = 'assistant:' + shop.device + ':' + day;
+    const used = (await store.get('usage', key)) || { count: 0 };
+    if (used.count >= ASSISTANT_PER_SHOP_DAY) {
+      return { status: 429, body: { error: 'وصلت لحد المساعد النهاردة — جرّب بكرة', limit: ASSISTANT_PER_SHOP_DAY } };
+    }
+    let answer;
+    try {
+      answer = ask ? await ask(c) : { text: 'المساعد مش متوصّل بمزوّد لسه', stub: true };
+    } catch (e) {
+      return { status: 502, body: { error: 'المساعد مش راد دلوقتي — جرّب تاني' } };
+    }
+    await store.put('usage', key, { count: used.count + 1, at: iso });
+    return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_SHOP_DAY } };
+  }
+
+  if (path === '/api/assistant/usage' && method === 'GET') {
+    const shop = shopOf ? await shopOf(body) : null;
+    if (!shop) return { status: 401, body: { error: 'مش مسموح' } };
+    const day = iso.slice(0, 10);
+    const used = (await store.get('usage', 'assistant:' + shop.device + ':' + day)) || { count: 0 };
+    return { status: 200, body: { used: used.count, limit: ASSISTANT_PER_SHOP_DAY, day } };
+  }
+
+  return { status: 404, body: { error: 'مش موجود' } };
+}

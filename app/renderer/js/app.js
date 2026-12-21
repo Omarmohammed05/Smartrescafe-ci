@@ -162,6 +162,8 @@ async function pickFrom(title, list, labelOf) {
 
 // ------------------------------------------------------------------ icons
 const ICON = {
+  spark: '<svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2Z"/></svg>',
+  camera: '<svg viewBox="0 0 24 24"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z"/><circle cx="12" cy="13" r="3.2"/></svg>',
   tables: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></svg>',
   orders: '<svg viewBox="0 0 24 24"><path d="M7 3h10a2 2 0 0 1 2 2v16l-3-2-2 2-2-2-2 2-3-2V5a2 2 0 0 1 2-2Z"/><path d="M9 8h6M9 12h6"/></svg>',
   cashier: '<svg viewBox="0 0 24 24"><rect x="3" y="9" width="18" height="11" rx="2"/><path d="M7 9V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3M8 14h4"/></svg>',
@@ -357,6 +359,8 @@ function shell(contentHtml, activeHref) {
       <button class="b-blue" data-act="logout" title="خروج">${ICON.lock}</button>
     </div>
     <main class="main" id="main">${contentHtml}</main>
+    <button class="assist-fab" id="assist-fab" title="المساعد (F9)" aria-label="المساعد">${ICON.spark}</button>
+    <div id="assist-root"></div>
     <div class="statusbar">
       <span id="clock" class="clock">--:--:--</span>
       <span class="sep">|</span>
@@ -380,6 +384,9 @@ function mountShell(html, active) {
   startClock();
   startNotifier();
   document.querySelectorAll('[data-go]').forEach((b) => b.onclick = () => go(b.dataset.go));
+  const af = $('#assist-fab');
+  if (af) af.onclick = () => assistToggle();
+  renderAssist();
   const lo = document.querySelector('[data-act="logout"]');
   if (lo) lo.onclick = async () => { try { await api('/logout', { method: 'POST' }); } catch {} S.token = null; sessionStorage.removeItem('srcf_token'); screenLogin(); };
 }
@@ -2234,7 +2241,7 @@ async function screenSettings(tab) {
   const [st, bk, lic] = await Promise.all([api('/settings'), api('/backup'), api('/license')]);
   const s = st.settings;
   const f = (k, label, type) => `<div class="form-row"><label>${label}</label><input data-s="${k}" value="${esc(s[k] == null ? '' : s[k])}" ${type === 'number' ? 'inputmode="decimal"' : ''} ${LTR_FIELD.test(k) ? 'dir="ltr"' : ''}></div>`;
-  const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
+  const tabs = [['profile', 'بيانات المحل'], ['online', 'الطلب الأونلاين'], ['ai', 'المساعد'], ['dash', 'لوحة المالك'], ['remote', 'الوصول من بره'], ['sub', 'الاشتراك'], ['backup', 'النسخ الاحتياطي']];
   const bar = `<div style="display:flex;gap:6px;margin-bottom:10px">${tabs.map(([k, l]) => `<button class="btn ${k === tab ? 'green' : 'ghost'}" data-tab="${k}">${l}</button>`).join('')}</div>`;
   const stateAr = { trial: 'نسخة تجريبية', licensed: 'مرخّص', expired: 'التجربة خلصت', invalid: 'الترخيص مش صالح' };
   let body = '';
@@ -2336,6 +2343,29 @@ async function screenSettings(tab) {
         <div style="display:flex;gap:6px;margin-top:8px"><button class="btn green" data-act="activate">تفعيل</button></div>
         <div id="lic-msg" style="margin-top:8px"></div>
       </div></div></div>`;
+  } else if (tab === 'ai') {
+    const on = (k) => (s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true');
+    let u = { used: null, limit: ASSIST_LIMIT };
+    try { u = await api('/assistant/usage'); } catch { u = { used: null, limit: ASSIST_LIMIT, off: true }; }
+    const left = u.used == null ? null : Math.max(0, (u.limit || ASSIST_LIMIT) - u.used);
+    body = `<div class="grid2">
+      <div class="panel"><h3>المساعد الذكي</h3><div style="padding:12px">
+        <div class="form-row" style="display:flex;align-items:center;gap:10px">
+          <label style="flex:1">المساعد شغال<br><small style="color:var(--muted)">زرار عايم في كل شاشة: سؤال بالكتابة أو صورة فاتورة مورد</small></label>
+          <button class="btn ${on('assistant_enabled') ? 'green' : 'ghost'}" data-switch="assistant_enabled">${on('assistant_enabled') ? 'مفتوح' : 'مقفول'}</button>
+        </div>
+        <div class="kv"><span>استهلاك النهاردة</span><b>${u.used == null ? '—' : u.used + ' من ' + (u.limit || ASSIST_LIMIT)}</b></div>
+        <div class="kv"><span>فاضل للمحل النهاردة</span><b>${left == null ? '—' : left + ' سؤال'}</b></div>
+        ${u.off ? '<div class="note bad">مش قادر يقرأ العداد — اتأكد إن السيرفر متظبط وإن النت شغال.</div>' : ''}
+        <p style="color:var(--muted);font-size:12px;margin-top:10px">المفتاح محفوظ على سيرفر الترخيص بس، مش جوه البرنامج. البرنامج يبعت السؤال والصورة للسيرفر، والسيرفر هو اللي يكلّم جوجل ويعدّ الاستهلاك.</p>
+      </div></div>
+      <div class="panel"><h3>إيه اللي المساعد بيعمله</h3><div style="padding:12px">
+        <div class="kv"><span>صورة فاتورة مورد</span><b>ملخص فاتورة شراء</b></div>
+        <div class="kv"><span>قايمة أسعار</span><b>ملخص أصناف</b></div>
+        <div class="kv"><span>أي سؤال تاني</span><b>رد نصي</b></div>
+        <p style="color:var(--muted);font-size:12px;margin-top:10px">أي حاجة بتتكتب في الداتابيز بتبان الأول في كارت ملخص، ومفيش حاجة بتتحفظ غير لما اللي بيسأل يعتمدها — وبصلاحياته هو، مش بصلاحيات حد تاني.</p>
+      </div></div>
+    </div>`;
   } else if (tab === 'online') {
     const on = (k) => (s[k] === true || s[k] === 1 || s[k] === '1' || s[k] === 'true');
     const sw = (k, title, note) => `<div class="form-row" style="display:flex;align-items:center;gap:10px">
@@ -2773,6 +2803,216 @@ async function screenAudit(params) {
 }
 
 // ------------------------------------------------------------------ toast
+// ------------------------------------------------------------------ the assistant
+// One floating button on every screen. The shop can type a question or photograph a supplier
+// invoice; the photo is re-encoded through a canvas first so nothing but pixels leaves the
+// machine. What comes back is a proposal, and nothing is written until the summary is approved.
+const ASSIST_LIMIT = 40;
+
+function assistState() {
+  if (!S.assist) S.assist = { open: false, busy: false, msgs: [], photo: null, used: null, limit: ASSIST_LIMIT, fetched: false };
+  return S.assist;
+}
+
+function assistToggle(force) {
+  const st = assistState();
+  st.open = force === undefined ? !st.open : Boolean(force);
+  renderAssist();
+  if (st.open && !st.fetched) { st.fetched = true; assistUsage(); }
+}
+
+async function assistUsage() {
+  const st = assistState();
+  try {
+    const u = await api('/assistant/usage');
+    st.used = u.used; st.limit = u.limit || ASSIST_LIMIT; renderAssist();
+  } catch { /* the counter shows the last number it knew */ }
+}
+
+// A photo of a supplier invoice is re-encoded: EXIF (where and when it was taken), the camera
+// model and any embedded thumbnail are dropped, and a big phone photo is shrunk so it uploads.
+function assistStrip(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const max = 1600;
+      const scale = Math.min(1, max / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+      c.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+      const g = c.getContext('2d');
+      g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve({ dataUrl: c.toDataURL('image/jpeg', 0.85), mime: 'image/jpeg', w: c.width, h: c.height });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('الصورة مش مقروءة')); };
+    img.src = url;
+  });
+}
+
+function assistPickPhoto() {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*'; inp.setAttribute('capture', 'environment');
+  inp.style.display = 'none';
+  document.body.appendChild(inp);
+  inp.onchange = async () => {
+    const file = inp.files && inp.files[0];
+    inp.remove();
+    if (!file) return;
+    try { assistState().photo = await assistStrip(file); renderAssist(); }
+    catch (e) { toast(e.message, true); }
+  };
+  inp.click();
+}
+
+function assistLineRows(p) {
+  const lines = Array.isArray(p.lines) ? p.lines : [];
+  if (!lines.length) return '';
+  return `<table class="as-lines"><tr><th>البند</th><th>الكمية</th><th>السعر</th><th>الإجمالي</th></tr>
+    ${lines.map((l) => `<tr><td>${esc(l.name || '')}</td><td>${num(l.qty)}${l.unit ? ' ' + esc(l.unit) : ''}</td>
+      <td>${money(l.price)}</td><td>${money((Number(l.qty) || 0) * (Number(l.price) || 0))}</td></tr>`).join('')}</table>`;
+}
+
+function assistCardHtml(m, i) {
+  const p = m.proposal || {};
+  if (m.done) {
+    return `<div class="as-card done">
+      <div class="as-card-h">${p.kind === 'items' ? 'الأصناف اتضافت' : 'فاتورة الشراء اتسجلت'}</div>
+      <div class="as-card-body">
+        <div class="kv"><span>${p.kind === 'items' ? 'عدد الأصناف' : 'رقم الفاتورة'}</span><b>${p.kind === 'items' ? (m.done.ids || []).length : '#' + m.done.id}</b></div>
+        ${p.kind === 'items' ? '' : `<div class="kv"><span>الإجمالي</span><b>${money(m.done.total)} ج.م</b></div>`}
+        ${(m.done.new_materials || []).length ? `<div class="kv"><span>مواد جديدة في المخزون</span><b>${esc(m.done.new_materials.join('، '))}</b></div>` : ''}
+        <button class="btn ghost" data-as-go="${p.kind === 'items' ? '#/menu' : '#/purchases'}" style="margin-top:8px">افتح ${p.kind === 'items' ? 'المنيو' : 'المشتريات'}</button>
+      </div></div>`;
+  }
+  if (m.cancelled) {
+    return `<div class="as-card"><div class="as-card-h muted">اتلغت — مفيش حاجة اتسجلت</div></div>`;
+  }
+  const kindAr = p.kind === 'items' ? 'ملخص الأصناف' : 'ملخص فاتورة الشراء';
+  const lines = Array.isArray(p.lines) ? p.lines : [];
+  const total = lines.reduce((s, l) => s + (Number(l.qty) || 0) * (Number(l.price) || 0), 0);
+  const canApprove = p.kind === 'items'
+    ? ((S.boot && S.boot.perms) || []).includes('menu')
+    : ((S.boot && S.boot.perms) || []).includes('purchases');
+  return `<div class="as-card">
+    <div class="as-card-h">${kindAr}</div>
+    <div class="as-card-body">
+      ${p.supplier ? `<div class="kv"><span>المورد</span><b>${esc(p.supplier)}</b></div>` : ''}
+      ${p.date ? `<div class="kv"><span>التاريخ</span><b>${esc(p.date)}</b></div>` : ''}
+      ${assistLineRows(p)}
+      ${lines.length ? `<div class="kv total"><span>الإجمالي</span><b>${money(p.total || total)} ج.م</b></div>` : ''}
+      <div class="as-note">لسه ما اتسجلش حاجة. راجع الأرقام، ولو تمام اعتمد.</div>
+      <div class="as-card-btns">
+        ${canApprove
+          ? `<button class="btn green" data-as-ok="${i}">اعتمد</button>`
+          : `<button class="btn ghost" disabled title="مالكش صلاحية">اعتماد محتاج صلاحية ${p.kind === 'items' ? 'المنيو' : 'المشتريات'}</button>`}
+        <button class="btn ghost" data-as-no="${i}">إلغاء</button>
+      </div>
+    </div></div>`;
+}
+
+function assistMsgHtml(m, i) {
+  if (m.role === 'user') {
+    return `<div class="as-msg me">${m.photo ? `<img class="as-thumb" src="${m.photo}" alt="">` : ''}<div class="as-bubble">${esc(m.text)}</div></div>`;
+  }
+  if (m.error) return `<div class="as-msg"><div class="as-bubble bad">${esc(m.error)}</div></div>`;
+  const p = m.proposal || {};
+  if (p.kind === 'answer' || (!p.kind && p.answer)) {
+    return `<div class="as-msg"><div class="as-bubble">${esc(p.answer || p.text || '')}</div></div>`;
+  }
+  return `<div class="as-msg">${assistCardHtml(m, i)}</div>`;
+}
+
+function renderAssist() {
+  const st = assistState();
+  const root = $('#assist-root');
+  if (!root) return;
+  const fab = $('#assist-fab');
+  if (fab) fab.classList.toggle('on', st.open);
+  if (!st.open) { root.innerHTML = ''; return; }
+  const left = st.used == null ? st.limit : Math.max(0, st.limit - st.used);
+  root.innerHTML = `<div class="as-panel">
+    <header>
+      <span class="as-title">${ICON.spark} المساعد</span>
+      <span class="as-quota">فاضل ${left} من ${st.limit} النهاردة</span>
+      <button class="x" id="as-close">×</button>
+    </header>
+    <div class="as-body" id="as-body">
+      ${st.msgs.length ? st.msgs.map(assistMsgHtml).join('')
+        : `<div class="as-hint">اسأل عن أي حاجة في المحل، أو صوّر فاتورة مورد وهو يقراها ويحوّلها لمشتريات تشوفها وتوافق عليها الأول.</div>`}
+      ${st.busy ? `<div class="as-msg"><div class="as-bubble typing">بيفكر…</div></div>` : ''}
+    </div>
+    <div class="as-foot">
+      ${st.photo ? `<div class="as-photo"><img src="${st.photo.dataUrl}" alt=""><span>الصورة جاهزة — الموقع والبيانات اتشالت</span><button class="btn ghost" id="as-drop">شيل</button></div>` : ''}
+      <div class="as-input">
+        <button class="btn ghost" id="as-cam" title="صوّر فاتورة">${ICON.camera}</button>
+        <input id="as-text" placeholder="اكتب سؤالك…" ${st.busy ? 'disabled' : ''} autocomplete="off">
+        <button class="btn green" id="as-send" ${st.busy ? 'disabled' : ''}>${st.busy ? '…' : 'إرسال'}</button>
+      </div>
+    </div>
+  </div>`;
+  $('#as-close').onclick = () => assistToggle(false);
+  $('#as-cam').onclick = assistPickPhoto;
+  $('#as-send').onclick = assistSend;
+  const drop = $('#as-drop'); if (drop) drop.onclick = () => { st.photo = null; renderAssist(); };
+  const txt = $('#as-text');
+  txt.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); assistSend(); } };
+  txt.focus();
+  root.querySelectorAll('[data-as-ok]').forEach((b) => b.onclick = () => assistApprove(Number(b.dataset.asOk)));
+  root.querySelectorAll('[data-as-no]').forEach((b) => b.onclick = () => {
+    st.msgs[Number(b.dataset.asNo)].cancelled = true; renderAssist();
+  });
+  root.querySelectorAll('[data-as-go]').forEach((b) => b.onclick = () => { assistToggle(false); go(b.dataset.asGo); });
+  const body = $('#as-body'); if (body) body.scrollTop = body.scrollHeight;
+}
+
+async function assistSend() {
+  const st = assistState();
+  if (st.busy) return;
+  const box = $('#as-text');
+  const text = String((box && box.value) || '').trim();
+  if (!text && !st.photo) return;
+  st.msgs.push({ role: 'user', text: text || 'اقرأ الصورة دي', photo: st.photo ? st.photo.dataUrl : null });
+  const photo = st.photo;
+  st.photo = null; st.busy = true;
+  renderAssist();
+  try {
+    const out = await api('/assistant/ask', {
+      method: 'POST',
+      body: { prompt: text, image: photo ? photo.dataUrl : null, mime: photo ? photo.mime : 'image/jpeg' },
+    });
+    if (out.used != null) st.used = out.used;
+    if (out.limit) st.limit = out.limit;
+    st.msgs.push({ role: 'bot', proposal: out.proposal || { kind: 'answer', answer: 'مفيش رد' } });
+  } catch (e) {
+    st.msgs.push({ role: 'bot', error: e.message });
+  }
+  st.busy = false;
+  renderAssist();
+}
+
+async function assistApprove(i) {
+  const st = assistState();
+  const m = st.msgs[i];
+  if (!m || m.done || m.busy) return;
+  m.busy = true;
+  try {
+    const out = await api('/assistant/apply', { method: 'POST', body: { proposal: m.proposal } });
+    m.done = out;
+    toast(m.proposal.kind === 'items' ? 'الأصناف اتضافت' : `اتسجلت فاتورة شراء #${out.id}`);
+    if (m.proposal.kind === 'purchase' && S.boot) S.boot.openOrders = S.boot.openOrders;
+  } catch (e) {
+    m.busy = false;
+    toast(e.message, true);
+    renderAssist();
+    return;
+  }
+  m.busy = false;
+  renderAssist();
+}
+
 function toast(msg, bad) {
   // toasts live outside the screen shell and the modal root, so navigating or
   // re-rendering a screen never wipes a confirmation the cashier still needs to read
@@ -3288,6 +3528,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F2') { e.preventDefault(); go('#/pos'); }
   if (e.key === 'F3' && S.order) { e.preventDefault(); payModal(); }
   if (e.key === 'F4' && S.order) { e.preventDefault(); api('/orders/' + S.order.id + '/print', { method: 'POST' }).then(toastPrint); }
+  if (e.key === 'F9') { e.preventDefault(); assistToggle(); }
+  if (e.key === 'Escape' && S.assist && S.assist.open) assistToggle(false);
 });
 
 (async function init() {

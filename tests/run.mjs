@@ -1343,6 +1343,10 @@ await collectSuite({ eq, check });
 const { branchSuite } = await import('./branches.mjs');
 await branchSuite({ call, tok, eq, check });
 
+// ------------------------------------------------------------------ the in-app assistant
+const { assistantSuite } = await import('./assistant.mjs');
+await assistantSuite({ eq, check, call, tok });
+
 // ------------------------------------------------------------------ full edit pass
 await fullEditSuite({ call, db, tok, check, eq });
 
