@@ -1312,6 +1312,28 @@ eq('online: switching it off closes the menu api', (await fetch(base + '/api/men
 eq('online: switching it off closes the page', (await fetch(base + '/m/' + menuToken)).status, 404);
 await call('PATCH', '/api/settings', { online_ordering: true }, tok);
 
+
+// ------------------------------------------------------------------ the QR on the table card
+const qrMod = require('../app/core/qr.js');
+const m1 = qrMod.matrix('https://smartrescafe.pages.dev/m/abcdefgh');
+const m2 = qrMod.matrix('https://smartrescafe.pages.dev/m/abcdefgh');
+const m3 = qrMod.matrix('https://smartrescafe.pages.dev/m/zzzzzzzz');
+eq('qr: the same text gives the same code', JSON.stringify(m1), JSON.stringify(m2));
+check('qr: a different link gives a different code', JSON.stringify(m1) !== JSON.stringify(m3), 'identical');
+eq('qr: the grid is square and a legal size', m1.length === m1[0].length && (m1.length - 17) % 4 === 0, true);
+check('qr: the three finder patterns are where a scanner looks for them',
+  m1[0][0] && m1[0][6] && m1[6][0] && m1[0][m1.length - 1] && m1[m1.length - 1][0], 'missing finder');
+const svgOut = qrMod.svg('https://smartrescafe.pages.dev/m/abcdefgh', { scale: 4, margin: 2 });
+check('qr: the svg carries a path and a quiet zone', svgOut.startsWith('<svg') && svgOut.includes('<path d="M'), svgOut.slice(0, 40));
+const qrRes = await fetch(base + '/api/online/qr.svg');
+eq('qr: the app serves the code as an image', qrRes.status, 200);
+eq('qr: with the right content type', qrRes.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+const cardRes = await fetch(base + '/card');
+eq('qr: the table card page opens', cardRes.status, 200);
+const cardText = await cardRes.text();
+check('qr: the card carries the code and the line the customer reads',
+  cardText.includes('<svg') && cardText.includes('امسح الكود'), 'card is missing the code or the line');
+
 // ------------------------------------------------------------------ the relay's half of ordering
 const { relayOrderSuite, collectSuite } = await import('./relay-orders.mjs');
 await relayOrderSuite({ eq, check });

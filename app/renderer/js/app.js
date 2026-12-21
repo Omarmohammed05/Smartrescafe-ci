@@ -2256,7 +2256,13 @@ async function screenSettings(tab) {
           <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
           <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
         </div>
-        <p style="color:var(--muted);font-size:13px;margin-top:10px">كود الـ QR نفسه هيتطبع على بطاقة الطاولة والفاتورة في المرحلة اللي بعدها.</p>
+        <div style="text-align:center;margin-top:12px">
+          <img id="menu-qr" src="/api/online/qr.svg?scale=6" alt="كود QR للمنيو" style="width:190px;height:190px;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px">
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;justify-content:center">
+          <button class="btn ghost" data-act="print-card">اطبع بطاقة الطاولة</button>
+        </div>
+        <p style="color:var(--muted);font-size:13px;margin-top:10px">الكود ده بيوصّل العميل للمنيو على طول. اطبعه على بطاقة الطاولة أو على الفاتورة.</p>
       </div></div>
     </div>`;
   }
@@ -2392,6 +2398,8 @@ async function screenSettings(tab) {
     try { const r = await api('/online/link'); if (navigator.clipboard) await navigator.clipboard.writeText(r.url); toast('اتنسخ: ' + r.url); }
     catch (e) { toast(e.message, true); }
   };
+  const printBtn = document.querySelector('[data-act="print-card"]');
+  if (printBtn) printBtn.onclick = () => { window.open('/card', '_blank', 'width=520,height=720'); };
   const newBtn = document.querySelector('[data-act="refresh-menu"]');
   if (newBtn) newBtn.onclick = async () => {
     try { const r = await api('/online/link/new', { method: 'POST' }); toast('لينك جديد: ' + r.url); screenSettings('online'); }

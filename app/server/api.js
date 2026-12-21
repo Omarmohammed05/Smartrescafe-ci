@@ -411,6 +411,42 @@ function createServer(opts = {}) {
       } catch (e) { return json(res, e.status || 400, { error: e.message }); }
     }
 
+    // ---- the QR for the menu link. Public on purpose: it carries the same link the customer
+    // gets from the printed card, and an <img> tag cannot send a session token.
+    if (p === '/api/online/qr.svg' && req.method === 'GET') {
+      const qr = require('./../core/qr');
+      const onlineMod = require('./../core/online');
+      const tok = onlineMod.token(db);
+      const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+      const link = (base || ('http://' + (req.headers.host || 'localhost'))) + '/m/' + tok;
+      const scale = Math.max(2, Math.min(20, Number(url.searchParams.get('scale')) || 6));
+      res.writeHead(200, { 'content-type': 'image/svg+xml; charset=utf-8', 'cache-control': 'no-store' });
+      return res.end(qr.svg(link, { scale, margin: 3 }));
+    }
+
+    // ---- a printable table card: the QR, the shop name, and the line the customer reads
+      if (p === '/card' && req.method === 'GET') {
+        const qr = require('../core/qr');
+        const tok = online.token(db);
+        const base = String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+        const link = (base || ('http://' + (req.headers.host || 'localhost'))) + '/m/' + tok;
+        const name = String(getSetting(db, 'restaurant_name', '') || 'المنيو').replace(/[<>&]/g, '');
+        const card = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<title>بطاقة الطاولة</title><style>
+ @page { size: A6; margin: 8mm; }
+ body { font-family: "Segoe UI", Tahoma, system-ui, sans-serif; margin:0; display:grid; place-items:center; height:100vh; }
+ .card { border:2px solid #0e1a2b; border-radius:16px; padding:18px 22px; text-align:center; max-width:320px; }
+ h1 { font-size:20px; margin:0 0 2px; color:#0e1a2b; }
+ p { margin:2px 0 10px; color:#5d6b7c; font-size:14px; }
+ svg { display:block; margin:0 auto; }
+ small { display:block; margin-top:10px; color:#8a7a45; font-size:12px; }
+</style></head><body>
+<div class="card"><h1>${name}</h1><p>امسح الكود، اطلب من موبايلك</p>${qr.svg(link, { scale: 5, margin: 2 })}<small>${link.replace(/^https?:\/\//, '').replace(/[<>&]/g, '')}</small></div>
+</body></html>`;
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(card);
+      }
+
     if (!p.startsWith('/api/')) return serveStatic(req, res, p);
 
     try {
