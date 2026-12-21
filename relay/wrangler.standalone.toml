@@ -6,3 +6,7 @@ compatibility_date = "2026-12-01"
 binding = "DB"
 database_name = "smartrescafe-licences"
 database_id = "e750b23b-25bb-4f1b-b01f-f02db9f0fbfe"
+
+# Workers AI: a binding on this account, so the assistant needs no provider key at all
+[ai]
+binding = "AI"

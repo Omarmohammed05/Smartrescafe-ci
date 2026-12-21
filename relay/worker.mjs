@@ -106,6 +106,50 @@ async function geminiAsk(env, c) {
   return { text, model };
 }
 
+// Workers AI: the model runs on the Cloudflare account the relay already lives on. No key, no
+// account to create, nothing to paste: the binding is the credential, and the free daily
+// allowance is Cloudflare's 10,000 Neurons.
+async function aiAsk(env, c) {
+  const model = c.image ? (env.AI_IMAGE_MODEL || '@cf/qwen/qwen3.8-27b') : (env.AI_TEXT_MODEL || '@cf/qwen/qwen3.8-27b');
+  const content = [{ type: 'text', text: ASSISTANT_PROMPT + (c.prompt ? '\n\nطلب المستخدم: ' + c.prompt : '') }];
+  if (c.image) content.push({ type: 'image_url', image_url: { url: 'data:' + c.mime + ';base64,' + c.image } });
+  const out = await env.AI.run(model, { messages: [{ role: 'user', content }], max_tokens: 1024, temperature: 0.1 });
+  let text = '';
+  if (typeof out === 'string') text = out;
+  else if (out && typeof out.response === 'string') text = out.response;
+  else if (out && typeof out.result === 'string') text = out.result;
+  else if (out && out.choices && out.choices[0] && out.choices[0].message) text = out.choices[0].message.content || '';
+  else if (out && typeof out.text === 'string') text = out.text;
+  else if (out && out.result && typeof out.result.response === 'string') text = out.result.response;
+  // an empty answer is a real failure: say which shape came back so it can be fixed, never a blank card
+  if (!text) throw new Error('ai empty: ' + JSON.stringify(Object.keys(out || {})));
+  return { text: String(text), model, provider: 'workers-ai', usage: (out && out.usage) || null };
+}
+
+// Groq: the same assistant, on a key that belongs to this product alone. The vision model reads
+// the invoice photo, the text model answers questions, and the answer is forced to JSON.
+async function groqKey(env) {
+  if (env.GROQ_KEY) return String(env.GROQ_KEY);
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind('config:groq_key').first();
+  if (!row || !row.v) return '';
+  try { const v = JSON.parse(row.v); return v && v.key ? String(v.key) : ''; } catch { return ''; }
+}
+
+async function groqAsk(env, c) {
+  const model = c.image ? (env.GROQ_IMAGE_MODEL || 'qwen/qwen3.8-27b') : (env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b');
+  const content = [{ type: 'text', text: ASSISTANT_PROMPT + (c.prompt ? '\n\nطلب المستخدم: ' + c.prompt : '') }];
+  if (c.image) content.push({ type: 'image_url', image_url: { url: 'data:' + c.mime + ';base64,' + c.image } });
+  const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (await groqKey(env)) },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content }], temperature: 0.1, max_tokens: 1024, response_format: { type: 'json_object' } }),
+  });
+  if (!r.ok) throw new Error('provider ' + r.status);
+  const data = await r.json();
+  const text = (((data.choices || [])[0] || {}).message || {}).content || '';
+  return { text, model, provider: 'groq' };
+}
+
 const ASSISTANT_PROMPT = `أنت مساعد كاشير كافيه. ردّك JSON فقط بالشكل:
 {"kind":"purchase"|"items"|"answer","supplier":"","date":"","total":0,"lines":[{"name":"","qty":0,"unit":"","price":0}],"answer":""}
 لو الصورة فاتورة مورد، اقرأ البنود والأسعار والإجمالي. لو مش فاتورة، kind=answer واكتب الرد في answer. متخترعش أرقام مش موجودة.`;
@@ -222,6 +266,23 @@ export default {
           .bind('config:gemini_key', JSON.stringify({ key }), new Date().toISOString()).run();
         return json({ ok: true, set: true, tail: key.slice(-4) });
       }
+      if (p === '/api/admin/groq-key' && req.method === 'GET') {
+        const k = await groqKey(env);
+        return json({ set: Boolean(k), source: env.GROQ_KEY ? 'secret' : (k ? 'admin' : 'none'), tail: k ? k.slice(-4) : '',
+          image_model: env.GROQ_IMAGE_MODEL || 'qwen/qwen3.8-27b', text_model: env.GROQ_TEXT_MODEL || 'openai/gpt-oss-120b' });
+      }
+      if (p === '/api/admin/groq-key' && req.method === 'POST') {
+        const b = await readJson(req);
+        const key = String(b.key || '').trim();
+        if (b.clear) {
+          await env.DB.prepare('DELETE FROM dash_kv WHERE k=?').bind('config:groq_key').run();
+          return json({ ok: true, set: false });
+        }
+        if (!/^[A-Za-z0-9_\-]{20,200}$/.test(key)) return json({ error: 'المفتاح شكله غلط' }, 400);
+        await env.DB.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+          .bind('config:groq_key', JSON.stringify({ key }), new Date().toISOString()).run();
+        return json({ ok: true, set: true, tail: key.slice(-4) });
+      }
       if (p === '/api/admin/revoke' && req.method === 'POST') {
         const b = await readJson(req);
         await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
@@ -248,7 +309,10 @@ export default {
           if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
           return { device };
         },
-        ask: (await providerKey(env)) ? async (c) => geminiAsk(env, c) : null,
+        ask: env.AI ? async (c) => aiAsk(env, c)
+          : (await groqKey(env)) ? async (c) => groqAsk(env, c)
+          : (await providerKey(env)) ? async (c) => geminiAsk(env, c)
+          : null,
       });
       return json(out.body, out.status);
     }
@@ -302,6 +366,17 @@ const ADMIN_HTML = `<!doctype html>
   <div id="list">اكتب مفتاح الإدارة واضغط تحديث.</div>
 </div>
 <div class="card">
+  <h1>مفتاح المساعد (Groq)</h1>
+  <div class="row">
+    <input id="gqkey" placeholder="الصق مفتاح Groq" style="width:420px;direction:ltr" type="password">
+    <button onclick="saveGq()">حفظ المفتاح</button>
+    <button class="grey" onclick="checkGq()">الحالة</button>
+    <button class="red" onclick="clearGq()">مسح</button>
+    <span id="gqmsg" style="color:#6B7280;font-size:12px"></span>
+  </div>
+  <p style="color:#6B7280;font-size:12px;margin:0">لو المفتاح ده متسجل، المساعد بيستخدمه هو الأول: qwen3.8-27b لصور الفواتير وgpt-oss-120b للأسئلة المكتوبة.</p>
+</div>
+<div class="card">
   <h1>مفتاح المساعد (جوجل)</h1>
   <div class="row">
     <input id="gkey" placeholder="الصق مفتاح Google AI Studio" style="width:420px;direction:ltr" type="password">
@@ -339,6 +414,16 @@ async function issue(device,lifetime){
   a.href=URL.createObjectURL(blob); a.download=d.filename; a.click();
   el('msg').textContent='ملف الترخيص اتنزل: '+d.filename;
 }
+async function checkGq(){
+  try{ const d=await api('groq-key'); el('gqmsg').textContent=d.set?('المفتاح متسجل ('+d.source+') — ينتهي بـ '+d.tail):'مفيش مفتاح متسجل'; }
+  catch(e){ el('gqmsg').textContent=e.message; }
+}
+async function saveGq(){
+  const k=el('gqkey').value.trim(); if(!k) return;
+  try{ const d=await api('groq-key',{key:k}); el('gqkey').value=''; el('gqmsg').textContent='اتحفظ — ينتهي بـ '+d.tail; }
+  catch(e){ el('gqmsg').textContent=e.message; }
+}
+async function clearGq(){ if(!confirm('مسح مفتاح Groq من السيرفر؟')) return; try{ await api('groq-key',{clear:true}); el('gqmsg').textContent='اتمسح'; }catch(e){ el('gqmsg').textContent=e.message; } }
 async function checkKey(){
   try{ const d=await api('assistant-key'); el('kmsg').textContent=d.set?('المفتاح متسجل ('+d.source+') — ينتهي بـ '+d.tail):'مفيش مفتاح متسجل'; }
   catch(e){ el('kmsg').textContent=e.message; }
