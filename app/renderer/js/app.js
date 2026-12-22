@@ -2398,7 +2398,7 @@ async function screenSettings(tab) {
             <button class="btn ${s.kitchen_show_prices ? 'green' : 'ghost'}" data-switch="kitchen_show_prices" style="white-space:nowrap">${s.kitchen_show_prices ? 'بتظهر' : 'مش بتظهر'}</button></div>
         </div></div>
         <div class="panel" style="margin-top:12px;border:1px solid #F0B4B8"><h3>البدء من جديد</h3><div style="padding:12px">
-          <p class="note bad" style="margin:0 0 8px">بيمسح كل حاجة في البرنامج: الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّعك لشاشة أول تشغيل. مفيش رجوع بعد المسح، فخد نسخة احتياطية الأول من تاب النسخ الاحتياطي.</p>
+          <p class="note bad" style="margin:0 0 8px">بيمسح كل حاجة في البرنامج: الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّعك لشاشة أول تشغيل. البرنامج بياخد نسخة كاملة لوحده قبل المسح، وتلاقيها في تاب «النسخ الاحتياطي» باسم فيه اسم المحل والتاريخ — النسخة دي هي طريق الرجوع الوحيد.</p>
           <p class="note" style="margin:0 0 8px">الترخيص بيفضل زي ما هو: نفس الجهاز ونفس المدة المتبقية. المسح مش بيصفّر التجربة ولا بيلغي ترخيص مدفوع.</p>
           <div class="form-row"><label>اكتب «امسح» للتأكيد</label><input id="reset-word" placeholder="امسح"></div>
           <div style="margin-top:10px"><button class="btn red" data-act="reset-all">امسح كل البيانات وابدأ من جديد</button></div>
@@ -2812,7 +2812,8 @@ async function screenSettings(tab) {
     root.innerHTML = `<div class="overlay"><div class="modal" style="width:540px">
       <header><h2>مسح كل البيانات</h2><button class="x" data-close>×</button></header>
       <div class="body">
-        <div class="note bad">ده بيمسح الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّع البرنامج لشاشة أول تشغيل. مفيش رجوع بعد كده.</div>
+        <div class="note bad">ده بيمسح الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّع البرنامج لشاشة أول تشغيل. مفيش رجوع بعد كده غير من النسخة اللي هتتحفظ لوحدها.</div>
+        <p style="margin:10px 0 0;color:#3A4051;font-size:12.5px">البرنامج هيعمل نسخة كاملة لوحده قبل المسح، وتلاقيها في تاب «النسخ الاحتياطي» باسم فيه اسم المحل والتاريخ.</p>
         <p style="margin:10px 0 0;color:#3A4051;font-size:12.5px">الترخيص بيفضل زي ما هو: نفس الجهاز ونفس المدة المتبقية.</p>
         <p style="margin:10px 0 0;color:#6B7280;font-size:12px">كتبت «امسح» في الخانة. لو متأكد اضغط «امسح نهائي».</p>
       </div>
@@ -2821,11 +2822,22 @@ async function screenSettings(tab) {
     root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
     $('#reset-confirm').onclick = async () => {
       try {
-        await api('/reset', { method: 'POST', body: { confirm: 'امسح' } });
+        const rr = await api('/reset', { method: 'POST', body: { confirm: 'امسح' } });
         S.token = null; sessionStorage.removeItem('srcf_token');
-        root.innerHTML = '';
-        toast('اتمسح — البرنامج هيفتح على أول تشغيل');
-        setTimeout(() => location.reload(), 900);
+        // the copy is the only way back, so its name and folder stay on the screen until he
+        // has read them, instead of a toast that reloads away
+        const bk = rr.backup || {};
+        root.innerHTML = `<div class="overlay"><div class="modal" style="width:560px">
+          <header><h2>اتمسح — والنسخة محفوظة</h2></header>
+          <div class="body">
+            <p style="margin:0;color:#3A4051;font-size:12.5px">نسخة كاملة من المحل القديم اتحفظت قبل المسح:</p>
+            <div class="device" style="margin-top:8px;font-size:11px">${esc(bk.file || '')}</div>
+            <p style="margin:8px 0 0;color:#6B7280;font-size:11.5px">تلاقيها في تاب «النسخ الاحتياطي»، وفي المجلد: <span dir="ltr">${esc(bk.dir || '')}</span></p>
+            <p style="margin:10px 0 0;color:#3A4051;font-size:12.5px">الترخيص زي ما هو. البرنامج هيفتح على شاشة أول تشغيل.</p>
+          </div>
+          <div class="foot"><button class="btn green" id="reset-done">تمام</button></div>
+        </div></div>`;
+        document.getElementById('reset-done').onclick = () => location.reload();
       } catch (e) { toast(e.message, true); }
     };
   };

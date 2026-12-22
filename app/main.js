@@ -42,7 +42,12 @@ async function start() {
   // A buyer's install starts empty and asks for the shop in the setup screen. Our own runs
   // (and the recording rigs) ask for the demo café with SRCF_DEMO=1.
   if (process.env.SRCF_DEMO === '1') seed(db); else seedBase(db);
-  server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs'), deviceName: getSetting(db, 'device_name', 'الجهاز الرئيسي') });
+  // the port is filled in once the server is listening, so the app can print the address a
+  // phone or a tablet has to open, port and all
+  // dataDir travels with the server: the backups folder, the restore safety copies and the
+  // print-outs all belong beside the database, not wherever the process happened to start
+  const serverOpts = { db, dataDir: dataDir(), renderPng, outDir: path.join(dataDir(), 'print-outs'), deviceName: getSetting(db, 'device_name', 'الجهاز الرئيسي') };
+  server = createServer(serverOpts);
   // listen on the shop network, not just this machine, so a second device can open this one;
   // the window itself still talks to 127.0.0.1
   const wantedPort = Number(getSetting(db, 'lan_port', 4173)) || 4173;
@@ -51,6 +56,7 @@ async function start() {
     server.listen(wantedPort, '0.0.0.0', resolve);
   });
   const lanPort = server.address().port;
+  serverOpts.port = lanPort;
   baseUrl = `http://127.0.0.1:${lanPort}`;
   if (!getSetting(db, 'device_fingerprint', '')) {
     setSetting(db, 'device_fingerprint', 'dev-' + require('node:crypto').randomBytes(6).toString('hex'));

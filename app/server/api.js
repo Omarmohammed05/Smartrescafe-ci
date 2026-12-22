@@ -20,6 +20,33 @@ const restore = require('../core/restore');
 const VERSION = require('../../package.json').version;
 const RENDERER = path.join(__dirname, '..', 'renderer');
 
+
+// A copy of everything the shop has, made by the program itself before anything destructive.
+// The name carries the shop's name and the minute, so a file found later says whose shop it is
+// and when it was taken; the copy is opened again before it is trusted, because a backup that
+// does not open is worse than none at all.
+function autoBackup(db, dataDir, tag) {
+  const Database = require('better-sqlite3');
+  const dir = path.join(dataDir || path.join(process.cwd(), 'data'), 'backups');
+  fs.mkdirSync(dir, { recursive: true });
+  const shop = String(getSetting(db, 'restaurant_name', '') || '').trim()
+    .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  const name = 'smartrescafe' + (shop ? '-' + shop : '') + '-' + tag + '-' + nowLocal().replace(/[: ]/g, '-') + '.db';
+  const file = path.join(dir, name);
+  try { db.prepare('VACUUM INTO ?').run(file); }
+  catch {
+    // WAL mode: the database and its two side files together are what makes a usable copy
+    fs.copyFileSync(db.name, file);
+    for (const ext of ['-wal', '-shm']) if (fs.existsSync(db.name + ext)) fs.copyFileSync(db.name + ext, file + ext);
+  }
+  const probe = new Database(file, { readonly: true });
+  try {
+    const tables = probe.prepare("SELECT COUNT(*) c FROM sqlite_master WHERE type='table'").get().c;
+    if (!tables) throw new Error('النسخة طلعت فاضية');
+  } finally { probe.close(); }
+  return { file: name, dir, bytes: fs.statSync(file).size, at: nowLocal() };
+}
+
 // Which permission a route needs. Reads stay open where the screen is the gate (a waiter
 // has to see the menu to sell); writes are checked by the module they change.
 function permFor(method, p) {
@@ -860,6 +887,19 @@ function createServer(opts = {}) {
         if (user.role !== 'owner') return json(res, 403, { error: 'صاحب المحل بس اللي يقدر يمسح' });
         const b = await readBody(req);
         if (String(b.confirm || '').trim() !== 'امسح') return json(res, 400, { error: 'اكتب «امسح» للتأكيد' });
+        // Nothing is wiped before a copy of everything exists. A shop with a real trading day
+        // behind it must never lose that day to a button, so a copy that cannot be made stops
+        // the reset instead of warning about it afterwards.
+        let backup;
+        try { backup = autoBackup(db, opts.dataDir, 'before-reset'); }
+        catch (e) { return json(res, 500, { error: 'مش قادر أعمل نسخة احتياطية قبل المسح (' + e.message + ') — مفيش حاجة اتمسحت' }); }
+        // a paired phone is cut off at the relay too, not just in the list that is about to go
+        for (const ph of (dash.state(db).phones || [])) {
+          try { await dash.revoke(db, ph.phone_id, user.id); } catch { /* the local list goes with the wipe */ }
+        }
+        // the tunnel and the branch link are live processes, so they are stopped, not just unset
+        try { tunnel.stop(db, user.id); } catch {}
+        try { require('../core/branchlink').stopMain(); } catch {}
         const keep = new Set(['license_state', 'sqlite_sequence']);
         const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
           .map((r) => r.name).filter((n) => !keep.has(n));
@@ -874,7 +914,7 @@ function createServer(opts = {}) {
         }
         require('../core/seed').seedBase(db);
         try { db.exec('VACUUM'); } catch {}
-        return json(res, 200, { ok: true, wiped: tables.length });
+        return json(res, 200, { ok: true, wiped: tables.length, backup });
       }
 
       if (p === '/api/boot' && req.method === 'GET') {

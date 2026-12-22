@@ -240,6 +240,17 @@ async function newCode(db) {
   return { code: String(out.code), minutes: out.minutes || 10 };
 }
 
+// how many devices the hub sees right now: the main one and the secondaries
+async function health(db) {
+  const base = hubUrl(db);
+  if (!base) return { main: false, secondaries: 0 };
+  try {
+    const r = await fetch(base + '/b/' + branchId(db) + '/health', { signal: AbortSignal.timeout(4000) });
+    const j = await r.json();
+    return { main: Boolean(j.main), secondaries: Number(j.secondaries || 0) };
+  } catch { return { main: false, secondaries: 0, unreachable: true }; }
+}
+
 async function revoke(db, session) {
   const base = hubUrl(db);
   if (!base) throw new Error('مفيش عنوان للـ hub');
@@ -268,4 +279,4 @@ function state(db) {
   };
 }
 
-module.exports = { state, startMain, stopMain, pair, call, flush, stopSecondary, branchId, hubUrl, seal, open, internalToken, newCode, ensureTables, revoke };
+module.exports = { state, startMain, stopMain, pair, call, flush, stopSecondary, branchId, hubUrl, seal, open, internalToken, newCode, ensureTables, revoke, health };

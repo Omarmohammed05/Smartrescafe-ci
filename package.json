@@ -1,7 +1,7 @@
 {
   "name": "smartrescafe",
   "productName": "Smart ResCafe",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "Smart ResCafe - restaurant and cafe management (offline desktop)",
   "homepage": "https://smartrescafe.pages.dev",
   "main": "app/main.js",
