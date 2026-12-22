@@ -673,9 +673,14 @@ function createServer(opts = {}) {
       // a waiter owns his own line until the kitchen has it: changing or dropping that line is his
       // job, so the void permission does not stand in the way of a line that has not been sent.
       // branchperm decides whether this particular line is his and still unsent.
-      const ownUnsentLine = user.role === 'waiter' && /^\/api\/order-items\/\d+$/.test(p) && ['PATCH', 'DELETE'].includes(req.method)
+      const linePath = /^\/api\/order-items\/\d+$/.test(p) && ['PATCH', 'DELETE'].includes(req.method);
+      const ownUnsentLine = user.role === 'waiter' && linePath
         && require('../core/branchperm').check(db, { path: p.replace(/^\/api/, ''), method: req.method, body: {} }, user).ok;
-      if (need && !can(perms, need) && !ownUnsentLine) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+      // taking an order includes fixing it: the counter and the manager may change a quantity or
+      // drop a line without holding the whole void/refund permission. Prices stay behind 'void',
+      // and a paid invoice is refused by the route itself.
+      const lineFix = linePath && ['owner', 'manager', 'cashier'].includes(user.role);
+      if (need && !can(perms, need) && !ownUnsentLine && !lineFix) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
 
 
 
@@ -1089,6 +1094,13 @@ function createServer(opts = {}) {
         const id = Number(m[1]);
         const row = db.prepare('SELECT * FROM order_items WHERE id=?').get(id);
         if (!row) return json(res, 404, { error: 'السطر مش موجود' });
+        const parent = db.prepare('SELECT status FROM orders WHERE id=?').get(row.order_id) || {};
+        if (req.method === 'PATCH' && parent.status === 'paid') {
+          return json(res, 400, { error: 'الفاتورة مدفوعة — تعديل السطور بعد الدفع مش بيغير المبلغ اللي اتحصّل. اعمل مرتجع أو فاتورة تصحيح.' });
+        }
+        if (req.method === 'DELETE' && parent.status === 'paid') {
+          return json(res, 400, { error: 'الفاتورة مدفوعة — حذف سطر بعد الدفع مش بيغير المبلغ اللي اتحصّل. اعمل مرتجع أو فاتورة تصحيح.' });
+        }
         if (req.method === 'PATCH') {
           const b = await readBody(req);
           if (b.qty != null) {
@@ -1101,6 +1113,9 @@ function createServer(opts = {}) {
             }
           }
           if (b.unit_price != null) {
+            // a price is not a quantity: changing what a line costs stays with the void/refund
+            // permission, so a cashier cannot reprice a bill without that right
+            if (!can(permsOf(db, user), 'void')) return json(res, 403, { error: 'تغيير السعر مش من صلاحيتك' });
             const unit = r2(Math.max(0, Number(b.unit_price)));
             const disc = Number(row.discount || 0);
             db.prepare('UPDATE order_items SET unit_price=?, line_subtotal=?, line_total=? WHERE id=?')

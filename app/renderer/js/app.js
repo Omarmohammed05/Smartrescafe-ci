@@ -911,7 +911,7 @@ async function screenPos() {
       <div class="grid-hd"><span>كمية</span><span>الصنف</span><span>سعر</span><span>إجمالي</span><span></span></div>
       <div class="rows" id="rows">${order.items.length ? order.items.map((i) => `
         <div class="row ${i.status === 'void' ? 'void' : ''} ${S.sel && S.sel.has(i.id) ? 'sel' : ''}" data-line="${i.id}" data-entity="line:${i.id}">
-          <span class="q">${i.qty}</span>
+          <span class="q"><button class="stp" data-step="${i.id}" data-dir="-1">−</button><b data-qty="${i.id}">${i.qty}</b><button class="stp" data-step="${i.id}" data-dir="1">+</button></span>
           <span><span>${esc(i.name)}</span>${i.modifiers.length ? `<span class="mods">${i.modifiers.map((m) => esc(m.name)).join(' + ')}</span>` : ''}${i.notes ? `<span class="mods">${esc(i.notes)}</span>` : ''}
             <span class="kstat" data-kstat="${i.id}">${KITCHEN_AR[i.status] || ''}</span></span>
           <span>${money(i.unit_price)}</span>
@@ -1046,6 +1046,44 @@ async function screenPos() {
   $('#rows').addEventListener('click', async (e) => {
     const d = e.target.closest('[data-del]');
     if (d) { const r = await api('/order-items/' + d.dataset.del, { method: 'DELETE' }); S.order = r.order; screenPos(); return; }
+    // the same stepper the waiter has, on the cashier's row: one tap up or down, no selection and
+    // no keypad, and the line's money follows through the same PATCH the keypad uses
+    const st = e.target.closest('[data-step]');
+    if (st) {
+      e.stopPropagation();
+      const line = (S.order.items || []).find((x) => x.id === Number(st.dataset.step));
+      if (!line) return;
+      const next = Number(line.qty) + Number(st.dataset.dir);
+      if (next <= 0) { toast('الكمية ١ — استخدم × للحذف', true); return; }
+      const r = await api('/order-items/' + line.id, { method: 'PATCH', body: { qty: next } });
+      S.order = r.order; screenPos(); return;
+    }
+    // and the number itself takes a typed value: tap it, type any number, Enter
+    const qb = e.target.closest('[data-qty]');
+    if (qb) {
+      e.stopPropagation();
+      const id = Number(qb.dataset.qty);
+      const cur = (S.order.items || []).find((x) => x.id === id);
+      const inp = document.createElement('input');
+      inp.className = 'qin';
+      inp.value = cur ? String(cur.qty) : '';
+      qb.replaceWith(inp);
+      inp.focus(); inp.select();
+      let done = false;
+      const commit = async () => {
+        if (done) return; done = true;
+        const v = Number(inp.value);
+        if (!(v > 0) || (cur && v === Number(cur.qty))) { screenPos(); return; }
+        const r = await api('/order-items/' + id, { method: 'PATCH', body: { qty: v } });
+        S.order = r.order; screenPos();
+      };
+      inp.onkeydown = (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); commit(); }
+        if (ev.key === 'Escape') { done = true; screenPos(); }
+      };
+      inp.onblur = () => commit();
+      return;
+    }
     const row = e.target.closest('.row'); if (!row) return;
     const id = Number(row.dataset.line);
     if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id);
