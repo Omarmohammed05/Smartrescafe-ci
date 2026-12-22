@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { getSetting, setSetting, audit, verifyPin, nextOrderNumber, r2, nowLocal, permsOf, can, PERMS } = require('../core/db');
+const { getSetting, setSetting, audit, verifyPin, hashPin, nextOrderNumber, r2, nowLocal, permsOf, can, PERMS } = require('../core/db');
 const license = require('../core/license');
 const relay = require('../core/relay');
 const itemImport = require('../core/import');
@@ -438,6 +438,9 @@ function createServer(opts = {}) {
       if (st.role === 'main' && !st.connected) bl.startMain(db, { port: req.socket.localPort, token: bl.internalToken(db) }).catch(() => {});
       return json(res, 200, bl.state(db));
     }
+    if (p === '/api/branch/health' && req.method === 'GET') {
+      return json(res, 200, await require('../core/branchlink').health(db));
+    }
     // the waiter page lives on the hub; the shop's screen hands out this link and its QR
     if (p === '/api/branch/qr.svg' && req.method === 'GET') {
       const bl = require('../core/branchlink');
@@ -590,6 +593,35 @@ function createServer(opts = {}) {
         res.writeHead(200, { 'content-type': 'image/' + (file.endsWith('.png') ? 'png' : 'jpeg'), 'cache-control': 'max-age=300' });
         return res.end(fs.readFileSync(file));
       }
+      // The very first run. Until a user exists there is nobody to sign in as, so the setup
+      // screen is allowed to create the shop and its owner — and only while the table is empty.
+      if (p === '/api/setup' && req.method === 'POST') {
+        if (db.prepare('SELECT COUNT(*) c FROM users').get().c > 0) return json(res, 409, { error: 'البرنامج متسجل بالفعل' });
+        const b = await readBody(req);
+        const shopName = String(b.shopName || '').trim();
+        const ownerName = String(b.ownerName || '').trim();
+        const pin = String(b.pin || '').trim();
+        if (!shopName) return json(res, 400, { error: 'اكتب اسم المطعم' });
+        if (!ownerName) return json(res, 400, { error: 'اكتب اسمك' });
+        if (!/^[0-9]{4,8}$/.test(pin)) return json(res, 400, { error: 'الرقم السري ٤ أرقام على الأقل' });
+        let created;
+        const tx = db.transaction(() => {
+          const branch = db.prepare('INSERT INTO branches(name,phone,address) VALUES(?,?,?)').run(shopName, '', '').lastInsertRowid;
+          setSetting(db, 'restaurant_name', shopName);
+          setSetting(db, 'profile_done', '1');
+          const id = db.prepare('INSERT INTO users(branch_id,name,role,pin_hash) VALUES(?,?,?,?)')
+            .run(branch, ownerName, 'owner', hashPin(pin)).lastInsertRowid;
+          created = { id, branch };
+        });
+        tx();
+        const t = crypto.randomBytes(24).toString('hex');
+        const now = new Date();
+        const device = deviceFor(db, req, { id: created.id, role: 'owner' });
+        db.prepare('INSERT INTO sessions(token,user_id,created_at,expires_at,device_id) VALUES(?,?,?,?,?)')
+          .run(t, created.id, now.toISOString(), new Date(now.getTime() + 12 * 3600e3).toISOString(), device ? device.id : null);
+        audit(db, created.id, 'setup', 'user', created.id, { shop: shopName });
+        return json(res, 200, { token: t, user: { id: created.id, name: ownerName, role: 'owner' } });
+      }
       if (p === '/api/users' && req.method === 'GET') {
         return json(res, 200, { users: db.prepare(`SELECT u.id,u.name,u.role,u.role_id,COALESCE(r.name,u.role) role_name FROM users u LEFT JOIN roles r ON r.id=u.role_id WHERE u.active=1 ORDER BY u.id`).all() });
       }
@@ -600,7 +632,7 @@ function createServer(opts = {}) {
 
       // read-only guard: after the trial or an expired licence, everything that writes is refused
       const WRITE = !['GET', 'HEAD'].includes(req.method);
-      const ALLOWED_WHEN_LOCKED = ['/api/license', '/api/license/activate', '/api/logout', '/api/backup', '/api/restore', '/api/restore/check'];
+      const ALLOWED_WHEN_LOCKED = ['/api/license', '/api/license/activate', '/api/logout', '/api/backup', '/api/restore', '/api/restore/check', '/api/reset'];
       if (WRITE && !lic.writeAllowed && !ALLOWED_WHEN_LOCKED.includes(p)) {
         return json(res, 423, {
           error: 'النسخة دي وقفت عن الكتابة. البيانات والتقارير والنسخ الاحتياطي شغالين، بس مش هينفع تبيع أو تعدل لحد ما تفعّل الترخيص.',
@@ -820,6 +852,29 @@ function createServer(opts = {}) {
           db.prepare('UPDATE users SET branch_id=? WHERE id=?').run(row.id, user.id);
           return json(res, 200, { branch: row });
         } catch (e) { return json(res, 400, { error: e.message }); }
+      }
+
+      // Start over: wipe everything the shop put in, keep the licence state (the trial clock
+      // and an activated licence are not the shop's data), and let the setup screen run again.
+      if (p === '/api/reset' && req.method === 'POST') {
+        if (user.role !== 'owner') return json(res, 403, { error: 'صاحب المحل بس اللي يقدر يمسح' });
+        const b = await readBody(req);
+        if (String(b.confirm || '').trim() !== 'امسح') return json(res, 400, { error: 'اكتب «امسح» للتأكيد' });
+        const keep = new Set(['license_state', 'sqlite_sequence']);
+        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()
+          .map((r) => r.name).filter((n) => !keep.has(n));
+        db.pragma('foreign_keys = OFF');
+        db.exec('DROP TRIGGER IF EXISTS audit_log_no_delete');
+        try {
+          const tx = db.transaction(() => { for (const n of tables) db.prepare('DELETE FROM "' + n + '"').run(); });
+          tx();
+        } finally {
+          db.exec("CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;");
+          db.pragma('foreign_keys = ON');
+        }
+        require('../core/seed').seedBase(db);
+        try { db.exec('VACUUM'); } catch {}
+        return json(res, 200, { ok: true, wiped: tables.length });
       }
 
       if (p === '/api/boot' && req.method === 'GET') {

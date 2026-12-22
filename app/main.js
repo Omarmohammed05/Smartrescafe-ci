@@ -6,7 +6,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('node:fs');
 const { openDb, getSetting, setSetting } = require('./core/db');
-const { seed } = require('./core/seed');
+const { seed, seedBase } = require('./core/seed');
 const { createServer } = require('./server/api');
 const relay = require('./core/relay');
 const lan = require('./core/lan');
@@ -39,7 +39,9 @@ async function renderPng(html, widthPx) {
 async function start() {
   const dbFile = path.join(dataDir(), 'smartrescafe.db');
   const db = openDb(dbFile);
-  seed(db);
+  // A buyer's install starts empty and asks for the shop in the setup screen. Our own runs
+  // (and the recording rigs) ask for the demo café with SRCF_DEMO=1.
+  if (process.env.SRCF_DEMO === '1') seed(db); else seedBase(db);
   server = createServer({ db, renderPng, outDir: path.join(dataDir(), 'print-outs'), deviceName: getSetting(db, 'device_name', 'الجهاز الرئيسي') });
   // listen on the shop network, not just this machine, so a second device can open this one;
   // the window itself still talks to 127.0.0.1

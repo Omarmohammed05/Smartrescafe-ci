@@ -242,9 +242,9 @@ const ROLE_AR = { owner: 'صاحب المحل', manager: 'مدير', cashier: '�
 
 async function screenLogin() {
   const users = await fetch('/api/users').then((r) => r.json()).catch(() => ({ users: [] }));
-  const list = users.users && users.users.length ? users.users : [
-    { id: 1, name: 'عمر', role: 'owner' }, { id: 2, name: 'مدير الفرع', role: 'manager' }, { id: 3, name: 'كاشير ١', role: 'cashier' },
-  ];
+  const list = (users.users || []);
+  // an empty database has no one to sign in as: the setup screen owns that case
+  if (!list.length) return screenSetup();
   let sel = list[0];
   const app = $('#app');
   app.innerHTML = `<div class="login"><div class="card">
@@ -280,6 +280,55 @@ async function screenLogin() {
     const f = $('#login-foot');
     if (f) f.textContent = `Smart ResCafe ${l.version} · كود الجهاز ${l.deviceCode}`;
   }).catch(() => {});
+}
+
+// ------------------------------------------------------------------ first run
+// A real install starts with nothing: no shop, no users, no menu. This screen is the only
+// way in — the owner names the shop, names himself and picks his PIN, and the app opens on
+// his session. Every other user he adds later from الموظفين.
+async function screenSetup() {
+  const app = $('#app');
+  app.innerHTML = `<div class="login"><div class="card" style="width:520px">
+    <div class="logo">${CUP}</div>
+    <h1>Smart ResCafe</h1>
+    <p class="sub">أول تشغيل — بيانات المحل وصاحب المحل</p>
+    <div style="text-align:start;display:grid;gap:10px;margin-top:14px">
+      <label style="display:block;font-size:12px;color:#3A4051">اسم المطعم أو الكافيه
+        <input id="su-shop" class="inp" style="display:block;width:100%;margin-top:5px" placeholder="مثال: مطعم النخيل" autofocus></label>
+      <label style="display:block;font-size:12px;color:#3A4051">اسمك
+        <input id="su-name" class="inp" style="display:block;width:100%;margin-top:5px" placeholder="اسم صاحب المحل"></label>
+      <label style="display:block;font-size:12px;color:#3A4051">الرقم السري بتاعك (٤ أرقام على الأقل)
+        <input id="su-pin" class="inp" style="display:block;width:100%;margin-top:5px" type="password" inputmode="numeric" placeholder="••••"></label>
+      <label style="display:block;font-size:12px;color:#3A4051">تأكيد الرقم السري
+        <input id="su-pin2" class="inp" style="display:block;width:100%;margin-top:5px" type="password" inputmode="numeric" placeholder="••••"></label>
+    </div>
+    <div class="pinrow" style="margin-top:14px"><input id="su-go" class="btn amber" style="flex:1;justify-content:center;border:0;font-weight:800" value="ابدأ"></div>
+    <div class="err" id="su-err"></div>
+    <div style="margin-top:12px;text-align:center;color:#9AA0AE;font-size:11px">البرنامج بيبدأ فاضي: مفيش أصناف ولا طاولات ولا موظفين غيرك. تضيف كل حاجة بنفسك.</div>
+  </div></div>`;
+  const submit = async () => {
+    const shopName = ($('#su-shop').value || '').trim();
+    const ownerName = ($('#su-name').value || '').trim();
+    const pin = ($('#su-pin').value || '').trim();
+    const pin2 = ($('#su-pin2').value || '').trim();
+    const err = $('#su-err');
+    if (!shopName) return (err.textContent = 'اكتب اسم المطعم');
+    if (!ownerName) return (err.textContent = 'اكتب اسمك');
+    if (!/^[0-9]{4,8}$/.test(pin)) return (err.textContent = 'الرقم السري ٤ أرقام على الأقل');
+    if (pin !== pin2) return (err.textContent = 'الرقمين مش زي بعض');
+    try {
+      const r = await api('/setup', { method: 'POST', body: { shopName, ownerName, pin } });
+      S.token = r.token; S.user = r.user;
+      sessionStorage.setItem('srcf_token', r.token);
+      await boot();
+      toast('أهلاً ' + ownerName);
+      go('#/home');
+    } catch (e) { err.textContent = e.message; }
+  };
+  $('#su-go').onclick = submit;
+  ['su-pin', 'su-pin2'].forEach((id) => { $('#' + id).onkeydown = (e) => { if (e.key === 'Enter') submit(); }; });
+  $('#su-shop').onkeydown = (e) => { if (e.key === 'Enter') $('#su-name').focus(); };
+  $('#su-name').onkeydown = (e) => { if (e.key === 'Enter') $('#su-pin').focus(); };
 }
 
 // ------------------------------------------------------------------ shell
@@ -416,6 +465,11 @@ async function screenTables() {
     <div class="area-tabs">${data.areas.map((a) => `<button data-area="${esc(a.name)}" data-entity="area:${a.id}" class="${a.name === area ? 'active' : ''}">${esc(a.name)}</button>`).join('')}
       <button data-act="new-area" title="منطقة جديدة" style="font-weight:800">+</button></div>
     <div class="table-grid" id="tgrid">
+      ${!data.tables.length ? `<div class="panel" style="grid-column:1/-1;margin:0"><h3>مفيش طاولات لسه</h3><div style="padding:14px">
+        <p class="note" style="margin:0 0 10px">ضيف طاولاتك الأول: اسمها وعدد الكراسي، وتقدر تجمّعها في مناطق زي الصالة والتراس.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn lime" data-act="new-table">إضافة طاولة</button>
+          <button class="btn ghost" data-act="new-area">إضافة منطقة</button>
+          <button class="btn ghost" data-act="new-takeaway">أو ابدأ طلب تيك أواي من غير طاولة</button></div></div></div>` : ''}
       ${list.map((t) => `<div class="ttile ${t.status} ${t.shape}" data-id="${t.id}" data-entity="table:${t.id}">
         <span class="tag">${t.status === 'occupied' ? 'مشغول' : t.status === 'reserved' ? 'محجوز' : t.status === 'cleaning' ? 'تنظيف' : 'فاضي'}</span>
         <div class="nm"><span class="shape"></span>${esc(t.name)}</div>
@@ -1138,7 +1192,12 @@ async function screenMenu() {
     <button class="btn ghost" data-act="template">نموذج الملف</button>
     <input type="file" id="imp-file" accept=".xlsx,.csv" class="hidden">
     <span style="font-weight:700;font-size:11.5px">كليك يمين على أي صنف أو تصنيف للتعديل</span></div>
-  <div class="page"><div class="panel"><h3>المنيو</h3>
+  <div class="page">${!menu.categories.length ? `<div class="panel" style="margin-bottom:12px"><h3>المنيو فاضي</h3><div style="padding:14px">
+      <p class="note" style="margin:0 0 10px">ابدأ بتصنيف (مشروبات ساخنة، مشروبات باردة، أكل…) وبعدين ضيف الأصناف بسعرها وتكلفتها. ولو عندك ملف أصناف على Excel ارفعه زي ما هو.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn lime" data-act="new-cat">تصنيف جديد</button>
+        <button class="btn ghost" data-act="import">استيراد من Excel</button>
+        <button class="btn ghost" data-act="template">نموذج الملف</button></div></div></div>` : ''}
+    <div class="panel"><h3>المنيو</h3>
     ${menu.categories.map((c) => `<div style="padding:8px 10px;border-bottom:1px solid #EDEFF4">
       <div style="display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:6px" data-entity="category:${c.id}"><span style="width:10px;height:10px;border-radius:3px;background:${c.color || '#888'}"></span>${esc(c.name)}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:6px">
@@ -2322,6 +2381,11 @@ async function screenSettings(tab) {
           <div class="kv"><span>الأسعار على تذكرة المطبخ<br><span style="color:var(--muted);font-size:12px">التذكرة بتطلع بالأصناف والكمية والطاولة والويتر والوقت</span></span>
             <button class="btn ${s.kitchen_show_prices ? 'green' : 'ghost'}" data-switch="kitchen_show_prices" style="white-space:nowrap">${s.kitchen_show_prices ? 'بتظهر' : 'مش بتظهر'}</button></div>
         </div></div>
+        <div class="panel" style="margin-top:12px;border:1px solid #F0B4B8"><h3>البدء من جديد</h3><div style="padding:12px">
+          <p class="note bad" style="margin:0 0 8px">بيمسح كل حاجة في البرنامج: الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّعك لشاشة أول تشغيل. مفيش رجوع بعد المسح، فخد نسخة احتياطية الأول من تاب النسخ الاحتياطي. الترخيص مش بيتمسح.</p>
+          <div class="form-row"><label>اكتب «امسح» للتأكيد</label><input id="reset-word" placeholder="امسح"></div>
+          <div style="margin-top:10px"><button class="btn red" data-act="reset-all">امسح كل البيانات وابدأ من جديد</button></div>
+        </div></div>
       </div></div>`;
   } else if (tab === 'branch') {
     const br = await api('/branch');
@@ -2721,6 +2785,18 @@ async function screenSettings(tab) {
     try { await api('/dashboard-phone/revoke', { method: 'POST', body: { phone_id: b.dataset.dashRevoke } }); toast('الموبايل اتفصل'); screenSettings('dash'); }
     catch (e) { toast(e.message, true); }
   });
+  const rst = document.querySelector('[data-act="reset-all"]');
+  if (rst) rst.onclick = async () => {
+    const word = (document.querySelector('#reset-word') || {}).value || '';
+    if (word.trim() !== 'امسح') return toast('اكتب «امسح» الأول', true);
+    if (!confirm('ده بيمسح كل بيانات المحل نهائي. متأكد؟')) return;
+    try {
+      await api('/reset', { method: 'POST', body: { confirm: 'امسح' } });
+      S.token = null; sessionStorage.removeItem('srcf_token');
+      toast('اتمسح — البرنامج هيفتح على أول تشغيل');
+      setTimeout(() => location.reload(), 900);
+    } catch (e) { toast(e.message, true); }
+  };
   const ls = document.querySelector('[data-act="lic-screen"]');
   if (ls) ls.onclick = () => go('#/license');
   const act = document.querySelector('[data-act="activate"]');
@@ -3758,6 +3834,9 @@ window.addEventListener('keydown', (e) => {
   if (mode && mode.role === 'client' && mode.main_url) {
     return clientGate(mode.main_url, mode.ping && mode.ping.ok ? 'بنفتح على الجهاز الرئيسي…' : (mode.ping && mode.ping.error));
   }
+  // nothing in the database yet: this install has never been set up
+  const people = await fetch('/api/users').then((r) => r.json()).catch(() => null);
+  if (people && Array.isArray(people.users) && people.users.length === 0) return screenSetup();
   const urlToken = new URLSearchParams(location.search).get('t');
   if (urlToken) { S.token = urlToken; sessionStorage.setItem('srcf_token', urlToken); }
   else S.token = sessionStorage.getItem('srcf_token');

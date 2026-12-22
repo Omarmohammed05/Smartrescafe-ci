@@ -3,14 +3,15 @@
 // so the app can be exercised and screenshotted in a plain browser.
 const path = require('node:path');
 const { openDb } = require('../core/db');
-const { seed } = require('../core/seed');
+const { seed, seedBase } = require('../core/seed');
 const { createServer } = require('./api');
 
 const port = Number(process.env.PORT || 4173);
 const host = process.env.SRCF_HOST || '0.0.0.0';
 const dbFile = process.env.SRCF_DB || path.join(__dirname, '..', '..', 'data', 'smartrescafe.db');
 const db = openDb(dbFile);
-seed(db);
+// SRCF_EMPTY=1 gives the dev harness the same empty first run a buyer's install gets
+if (process.env.SRCF_EMPTY === '1') seedBase(db); else seed(db);
 const lan = require('../core/lan');
 const { getSetting, setSetting } = require('../core/db');
 if (!getSetting(db, 'device_fingerprint', '')) {

@@ -2,9 +2,11 @@
 const { setSetting, hashPin, nowLocal } = require('./db');
 
 const DEFAULT_SETTINGS = {
-  restaurant_name: 'Smart ResCafe',
-  restaurant_phone: '01097860960',
-  restaurant_address: 'القاهرة',
+  // a real first run starts with no shop: the setup screen asks for the name, and the
+  // phone and address stay empty until the owner fills them in
+  restaurant_name: '',
+  restaurant_phone: '',
+  restaurant_address: '',
   currency: 'ج.م',
   tax_rate: 14,
   service_rate: 12,
@@ -36,13 +38,31 @@ const DEFAULT_SETTINGS = {
   license_relay_url: 'https://smartrescafe-licences.gym-software.workers.dev',
 };
 
-function seed(db, opts = {}) {
+// What every database gets, empty or not: the settings a screen reads on its first paint.
+// No shop, no users, no menu — a real first run shows the setup screen and the owner fills
+// those in. Nothing else is written here.
+function seedBase(db) {
   if (db.prepare('SELECT COUNT(*) c FROM settings').get().c > 0) return false;
   const tx = db.transaction(() => {
     for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) setSetting(db, k, v);
+  });
+  tx();
+  return true;
+}
 
+// The demo café: users, tables, menu, stock, recipes, printers, a customer and a supplier.
+// Used by the tests and by our own recording rigs (SRCF_DEMO=1), never by a buyer's install.
+function seed(db, opts = {}) {
+  seedBase(db);
+  if (db.prepare('SELECT COUNT(*) c FROM users').get().c > 0) return false;
+  const tx = db.transaction(() => {
+    // the demo shop has a name of its own; a real install gets one from the setup screen
+    setSetting(db, 'restaurant_name', 'Smart ResCafe');
+    setSetting(db, 'restaurant_phone', '01097860960');
+    setSetting(db, 'restaurant_address', 'القاهرة');
+    setSetting(db, 'profile_done', '1');
     const branch = db.prepare('INSERT INTO branches(name,phone,address) VALUES(?,?,?)')
-      .run(opts.branchName || 'الفرع الرئيسي', DEFAULT_SETTINGS.restaurant_phone, DEFAULT_SETTINGS.restaurant_address).lastInsertRowid;
+      .run(opts.branchName || 'الفرع الرئيسي', '01097860960', 'القاهرة').lastInsertRowid;
 
     const users = [
       ['عمر', 'owner', '1234'],
@@ -179,4 +199,4 @@ function seed(db, opts = {}) {
   return true;
 }
 
-module.exports = { seed, DEFAULT_SETTINGS };
+module.exports = { seed, seedBase, DEFAULT_SETTINGS };
