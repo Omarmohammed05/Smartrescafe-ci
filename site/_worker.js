@@ -25,12 +25,11 @@ export default {
       }
       // The release is in the URL: an asset that was not on the release yet when a browser asked
       // gets a fresh cache key once it is, instead of a 404 held for a day by the edge.
-      const origin = `https://github.com/${REPO}/releases/download/${VERSION}/${encodeURIComponent(name)}?rel=${VERSION}`;
+      const origin = `https://github.com/${REPO}/releases/download/${VERSION}/${encodeURIComponent(name)}?rel=${VERSION}&d=3`;
       const range = request.headers.get('range');
       const upstream = await fetch(origin, {
-        headers: range ? { range } : {},
+        headers: Object.assign({ 'user-agent': 'SmartResCafe-Site/1.0 (+https://smartrescafe.pages.dev)', accept: 'application/octet-stream' }, range ? { range } : {}),
         redirect: 'follow',
-        cf: { cacheEverything: true, cacheTtl: 86400 },
       });
       if (upstream.status !== 200 && upstream.status !== 206) {
         // a failure is never worth remembering
