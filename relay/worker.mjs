@@ -254,7 +254,8 @@ export default {
       return new Response(DASH_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
     if (p.startsWith('/api/dash/')) {
-      const out = await dashRoute({ store: d1Store(env.DB), hash: hashToken, body: await readJson(req), path: p, method: req.method });
+      const out = await dashRoute({ store: d1Store(env.DB), hash: hashToken, body: await readJson(req), path: p, method: req.method,
+        knownDevice: async (device) => Boolean(await env.DB.prepare('SELECT 1 AS x FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first()) });
       return json(out.body, out.status);
     }
 
@@ -424,6 +425,7 @@ export default {
           if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
           return { device };
         },
+        knownDevice: async (device) => Boolean(await env.DB.prepare('SELECT 1 AS x FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first()),
       });
       return json(out.body, out.status);
     }

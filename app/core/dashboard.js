@@ -10,6 +10,8 @@
 // the app; the phone swaps it for its own token, which shows up in the app's list and can be
 // revoked there. A revoked phone is refused at the relay before its request reaches the shop.
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { getSetting, setSetting, audit, r2, nowLocal } = require('./db');
 const license = require('./license');
 
@@ -21,12 +23,27 @@ function relayUrl(db) {
   return String(getSetting(db, 'license_relay_url', '') || '').replace(/\/+$/, '');
 }
 
+// The secret this shop shows the relay. It also lives in a file beside the database, because
+// the relay keys the shop by the machine's device code: a wiped database (a fresh install, the
+// «البدء من جديد» wipe, a restore) would otherwise come back with a new secret and the relay
+// would answer «مش مسموح» to the shop's own assistant and online orders from then on.
+function secretFile(db) {
+  try {
+    const name = db && db.name;
+    if (!name || name === ':memory:') return null;
+    return path.join(path.dirname(name), 'secret.key');
+  } catch { return null; }
+}
+
 function secret(db) {
-  let s = getSetting(db, 'dash_secret', '');
-  if (!s || String(s).length < 24) {
-    s = crypto.randomBytes(24).toString('hex');
-    setSetting(db, 'dash_secret', s);
+  const file = secretFile(db);
+  let s = String(getSetting(db, 'dash_secret', '') || '');
+  if (s.length < 24 && file) {
+    try { if (fs.existsSync(file)) s = fs.readFileSync(file, 'utf8').trim(); } catch {}
   }
+  if (s.length < 24) s = crypto.randomBytes(24).toString('hex');
+  if (getSetting(db, 'dash_secret', '') !== s) setSetting(db, 'dash_secret', s);
+  if (file) { try { if (!fs.existsSync(file)) fs.writeFileSync(file, s, { mode: 0o600 }); } catch {} }
   return s;
 }
 

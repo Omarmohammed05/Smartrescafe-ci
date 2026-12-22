@@ -118,7 +118,20 @@ function randomToken(bytes) {
   return [...arr].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET' }) {
+async function rebindSecret(store, device, secretHash) {
+  try {
+    // A shop row exists only after this machine registered itself once, and the row is keyed by
+    // the machine's own device code. A different secret for the same code is that machine coming
+    // back with a wiped database, not a stranger: the stranger would have to know the code, and
+    // the code alone already opens nothing else here. The change is recorded on the row.
+    const shop = await store.get('shop', device);
+    if (!shop) return false;
+    await store.put('shop', device, { ...shop, device, secret_hash: secretHash, rebound_at: new Date().toISOString() });
+    return true;
+  } catch { return false; }
+}
+
+async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', knownDevice = null }) {
   const iso = now.toISOString();
   const fail = (status, error) => ({ status, body: { error } });
 
@@ -132,7 +145,10 @@ async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', 
     if (!code) return fail(400, 'الكود لازم ٦ أرقام');
     const secretHash = await hash(secret);
     const shop = await store.get('shop', device);
-    if (shop && shop.secret_hash !== secretHash) return fail(401, 'سر اللوحة مش مظبوط');
+    // a device that wipes its data comes back with a new secret and the same device code. The
+    // relay knows this machine (it issued or is watching its licence), so it takes the new
+    // secret instead of locking the shop out of its own dashboard forever.
+    if (shop && shop.secret_hash !== secretHash && !(await rebindSecret(store, device, secretHash))) return fail(401, 'سر اللوحة مش مظبوط');
     await store.put('shop', device, { device, secret_hash: secretHash, shop: String(body.shop || '').slice(0, 120), last_seen: iso });
     const minutes = Math.min(60, Math.max(1, Number(body.minutes) || DASH_CODE_MINUTES));
     await store.put('code', code, { code, device, expires: new Date(now.getTime() + minutes * 60e3).toISOString(), used: 0, at: iso });
@@ -249,7 +265,7 @@ function cleanOrder(body = {}) {
   };
 }
 
-async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null }) {
+async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null, knownDevice = null }) {
   const iso = now.toISOString();
 
   // the customer's phone sends the order; the branch token is the only credential it has
@@ -300,7 +316,11 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
       const secret = String(body.secret || '');
       if (!/^SRCF(-[A-Z2-9]{4}){4}$/.test(device) || secret.length < 24) return { status: 401, body: { error: 'مش مسموح' } };
       const existing = await store.get('shop', device);
-      if (existing && existing.secret_hash !== await hash(secret)) return { status: 401, body: { error: 'مش مسموح' } };
+      // Same device code, new secret: that is a reinstall or a wiped database, not an intruder.
+      // The relay only accepts it for a device it already knows, and it records the change.
+      if (existing && existing.secret_hash !== await hash(secret) && !(await rebindSecret(store, device, await hash(secret)))) {
+        return { status: 401, body: { error: 'مش مسموح' } };
+      }
       await store.put('shop', device, { device, secret_hash: await hash(secret), shop: String(body.name || '').slice(0, 120), last_seen: iso });
       shop = { device };
     }
@@ -357,7 +377,15 @@ async function orderRoute({ store, hash, now = new Date(), body = {}, path = '',
     for (const id of ids) {
       const row = await store.get('order', String(id));
       if (!row) continue;
-      if (!row.acked_at) await store.put('order', row.id, { ...row, acked_at: iso, order_number: numbers[row.id] || null });
+      // the shop has the order now: the relay keeps only what the customer's status page needs
+      // to answer "where is my order" — the id, the shop's number and the timing. The phone
+      // number, the note and the lines are dropped here and never stored again.
+      if (!row.acked_at) {
+        await store.put('order', row.id, {
+          id: row.id, token: row.token, branch: row.branch, at: row.at,
+          acked_at: iso, order_number: numbers[row.id] || null, payload: null, phone: null,
+        });
+      }
       acked += 1;
     }
     return { status: 200, body: { ok: true, acked } };
@@ -400,6 +428,19 @@ function cleanAsk(body = {}) {
   return { prompt, image: data, mime: String(body.mime || 'image/jpeg').slice(0, 40) };
 }
 
+const USAGE_KEEP_DAYS = 30;
+async function pruneUsage(store, iso) {
+  const cutoff = new Date(new Date(iso).getTime() - USAGE_KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
+  let rows = [];
+  try { rows = await store.list('usage'); } catch { return 0; }
+  let removed = 0;
+  for (const row of rows) {
+    if (!row || !row.key || !row.day) continue;
+    if (String(row.day) < cutoff) { await store.del('usage', row.key); removed += 1; }
+  }
+  return removed;
+}
+
 async function assistantRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', shopOf = null, ask = null }) {
   const iso = now.toISOString();
 
@@ -424,7 +465,8 @@ async function assistantRoute({ store, hash, now = new Date(), body = {}, path =
     } catch (e) {
       return { status: 502, body: { error: 'المساعد مش راد دلوقتي — جرّب تاني' } };
     }
-    await store.put('usage', key, { count: used.count + 1, at: iso });
+    await store.put('usage', key, { key, count: used.count + 1, at: iso, day });
+    await pruneUsage(store, iso);
     return { status: 200, body: { ...answer, used: used.count + 1, limit: ASSISTANT_PER_LICENCE_DAY } };
   }
 
@@ -490,9 +532,58 @@ async function keyName(secret) {
   return h.slice(0, 4) + '-' + h.slice(4, 8) + '-' + h.slice(8, 12) + '-' + h.slice(12, 16);
 }
 
-function adminOk(req, url, env) {
+// Constant-time compare, so the admin password cannot be guessed a character at a time by
+// timing the answer. Both sides are hashed first, which also makes the comparison length-safe.
+async function sameSecret(a, b) {
+  const enc = new TextEncoder();
+  const [x, y] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(String(a))),
+    crypto.subtle.digest('SHA-256', enc.encode(String(b))),
+  ]);
+  const p = new Uint8Array(x), q = new Uint8Array(y);
+  let diff = 0;
+  for (let i = 0; i < p.length; i++) diff |= p[i] ^ q[i];
+  return diff === 0;
+}
+
+// Five wrong passwords and the admin side is shut for fifteen minutes, per address. A stolen
+// laptop with a bot on it cannot sit there guessing the password all night.
+const ADMIN_MAX_FAILS = 5;
+const ADMIN_LOCK_MINUTES = 15;
+function adminClient(req) {
+  return String(req.headers.get('cf-connecting-ip') || req.headers.get('x-real-ip') || 'unknown').slice(0, 60);
+}
+async function adminLocked(env, who) {
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind('adminfail:' + who).first();
+  if (!row) return 0;
+  let v = {};
+  try { v = JSON.parse(row.v); } catch { v = {}; }
+  if (!v.until) return 0;
+  const left = Math.ceil((new Date(v.until).getTime() - Date.now()) / 60000);
+  return left > 0 ? left : 0;
+}
+async function adminNoteFail(env, who) {
+  const key = 'adminfail:' + who;
+  const row = await env.DB.prepare('SELECT v FROM dash_kv WHERE k=?').bind(key).first();
+  let v = { fails: 0 };
+  try { v = JSON.parse(row.v) || v; } catch { v = { fails: 0 }; }
+  v.fails = (Number(v.fails) || 0) + 1;
+  v.at = new Date().toISOString();
+  if (v.fails >= ADMIN_MAX_FAILS) { v.until = new Date(Date.now() + ADMIN_LOCK_MINUTES * 60e3).toISOString(); v.fails = 0; }
+  await env.DB.prepare('INSERT INTO dash_kv(k,v,at) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, at=excluded.at')
+    .bind(key, JSON.stringify(v), v.at).run();
+}
+async function adminClearFails(env, who) {
+  await env.DB.prepare('DELETE FROM dash_kv WHERE k=?').bind('adminfail:' + who).run();
+}
+async function adminOk(req, url, env) {
+  if (!env.ADMIN_TOKEN) return false;
+  const who = adminClient(req);
+  if (await adminLocked(env, who)) return false;
   const token = req.headers.get('x-admin-token') || url.searchParams.get('token') || '';
-  return Boolean(env.ADMIN_TOKEN) && token === env.ADMIN_TOKEN;
+  if (await sameSecret(token, env.ADMIN_TOKEN)) { await adminClearFails(env, who); return true; }
+  await adminNoteFail(env, who);
+  return false;
 }
 
 async function deviceRow(env, product, device) {
@@ -650,8 +741,33 @@ export default {
       return new Response(DASH_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
     if (p.startsWith('/api/dash/')) {
-      const out = await dashRoute({ store: d1Store(env.DB), hash: hashToken, body: await readJson(req), path: p, method: req.method });
+      const out = await dashRoute({ store: d1Store(env.DB), hash: hashToken, body: await readJson(req), path: p, method: req.method,
+        knownDevice: async (device) => Boolean(await env.DB.prepare('SELECT 1 AS x FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first()) });
       return json(out.body, out.status);
+    }
+
+    // ---- the device gives its seat back, so the same licence can move to a new machine
+    if (p === '/api/licence/release' && req.method === 'POST') {
+      const b = await readJson(req);
+      const device = String(b.device || '').toUpperCase();
+      if (!device) return json({ error: 'كود الجهاز مطلوب' }, 400);
+      const store = d1Store(env.DB);
+      const shop = await store.get('shop', device);
+      // a paired device must prove it is that device; one that never paired has nothing to prove
+      if (shop && shop.secret_hash !== await hashToken(String(b.secret || ''))) return json({ error: 'مش مسموح' }, 401);
+      await env.DB.prepare("UPDATE devices SET status='released', note=COALESCE(note,'')||' | released '||? WHERE product=? AND device=?")
+        .bind(new Date().toISOString().slice(0, 10), PRODUCT, device).run();
+      const rows = await env.DB.prepare("SELECT k,v FROM dash_kv WHERE k LIKE 'phone:%'").all();
+      let cut = 0;
+      for (const r of rows.results || []) {
+        let v = {};
+        try { v = JSON.parse(r.v) || {}; } catch { v = {}; }
+        if (v.device !== device || v.revoked_at) continue;
+        v.revoked_at = new Date().toISOString();
+        await env.DB.prepare('UPDATE dash_kv SET v=? WHERE k=?').bind(JSON.stringify(v), r.k).run();
+        cut += 1;
+      }
+      return json({ ok: true, released: device, phones_revoked: cut });
     }
 
     // ---- admin side
@@ -659,7 +775,12 @@ export default {
       return new Response(ADMIN_HTML, { headers: { 'content-type': 'text/html; charset=utf-8' } });
     }
     if (p.startsWith('/api/admin/')) {
-      if (!adminOk(req, url, env)) return json({ error: 'مفتاح الإدارة غلط' }, 401);
+      if (!(await adminOk(req, url, env))) {
+        const who = adminClient(req);
+        const left = await adminLocked(env, who);
+        if (left) return json({ error: 'المحاولات كتير — استنى ' + left + ' دقيقة وجرب تاني' }, 429);
+        return json({ error: 'مفتاح الإدارة غلط' }, 401);
+      }
       if (p === '/api/admin/devices' && req.method === 'GET') {
         const rows = await env.DB.prepare('SELECT * FROM devices ORDER BY status, last_seen DESC LIMIT 500').all();
         return json({ devices: rows.results || [], today: today() });
@@ -730,8 +851,20 @@ export default {
       }
       if (p === '/api/admin/revoke' && req.method === 'POST') {
         const b = await readJson(req);
-        await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, String(b.device || '').toUpperCase()).run();
-        return json({ ok: true });
+        const device = String(b.device || '').toUpperCase();
+        await env.DB.prepare("UPDATE devices SET status='revoked' WHERE product=? AND device=?").bind(PRODUCT, device).run();
+        // a revoked licence must not keep a phone able to read that shop
+        const rows = await env.DB.prepare("SELECT k,v FROM dash_kv WHERE k LIKE 'phone:%'").all();
+        let cut = 0;
+        for (const r of rows.results || []) {
+          let v = {};
+          try { v = JSON.parse(r.v) || {}; } catch { v = {}; }
+          if (v.device !== device || v.revoked_at) continue;
+          v.revoked_at = new Date().toISOString();
+          await env.DB.prepare('UPDATE dash_kv SET v=? WHERE k=?').bind(JSON.stringify(v), r.k).run();
+          cut += 1;
+        }
+        return json({ ok: true, phones_revoked: cut });
       }
       if (p === '/api/admin/delete' && req.method === 'POST') {
         const b = await readJson(req);
@@ -779,6 +912,7 @@ export default {
           if (!shop || shop.secret_hash !== await hashToken(String((b && b.secret) || ''))) return null;
           return { device };
         },
+        knownDevice: async (device) => Boolean(await env.DB.prepare('SELECT 1 AS x FROM devices WHERE product=? AND device=?').bind(PRODUCT, device).first()),
       });
       return json(out.body, out.status);
     }

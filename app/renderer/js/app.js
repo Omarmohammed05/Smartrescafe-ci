@@ -1106,7 +1106,11 @@ async function payModal() {
       </div>
       <div id="pay-msg" style="margin-top:10px"></div>
     </div>
-    <div class="foot"><button class="btn green" id="confirm">تأكيد الدفع وطباعة</button><button class="btn ghost" data-close>إلغاء</button></div>
+    <div class="foot" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button class="btn green" id="confirm">تأكيد الدفع وطباعة</button>
+      <button class="btn ghost" id="confirm-noprint" title="Ctrl+Enter">تأكيد الدفع من غير طباعة</button>
+      <button class="btn ghost" data-close>إلغاء</button>
+    </div>
   </div></div>`;
   const tendered = $('#tendered');
   const pointsInput = $('#pay-points');
@@ -1137,10 +1141,13 @@ async function payModal() {
     b.className = 'btn amber'; b.style.flex = '1'; b.style.justifyContent = 'center';
   });
   root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
-  $('#confirm').onclick = async () => {
+  // A sale is the same sale whether or not a receipt comes out: the payment, the stock, the
+  // shift and the reports do not change. Only the print job is skipped, so a shop with no
+  // printer (or a customer who does not want a slip) can still close the bill cleanly.
+  const payNow = async (withPrint) => {
     try {
       const { pts, due } = dueOf();
-      const body = { method, tendered: Number(tendered.value || 0), points: pts };
+      const body = { method, tendered: Number(tendered.value || 0), points: pts, print: withPrint };
       if (method === 'credit') { body.tendered = due; }
       const r = await api('/orders/' + order.id + '/pay', { method: 'POST', body });
       root.innerHTML = '';
@@ -1150,6 +1157,15 @@ async function payModal() {
       go('#/tables');
     } catch (e) { $('#pay-msg').innerHTML = `<div class="note bad">${esc(e.message)}</div>`; }
   };
+  $('#confirm').onclick = () => payNow(true);
+  const noPrint = $('#confirm-noprint');
+  if (noPrint) noPrint.onclick = () => payNow(false);
+  // Enter finishes with a receipt, Ctrl+Enter finishes without one
+  root.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    payNow(!e.ctrlKey);
+  });
 }
 
 function receiptModal(orderId, width = 80) {
@@ -2382,7 +2398,8 @@ async function screenSettings(tab) {
             <button class="btn ${s.kitchen_show_prices ? 'green' : 'ghost'}" data-switch="kitchen_show_prices" style="white-space:nowrap">${s.kitchen_show_prices ? 'بتظهر' : 'مش بتظهر'}</button></div>
         </div></div>
         <div class="panel" style="margin-top:12px;border:1px solid #F0B4B8"><h3>البدء من جديد</h3><div style="padding:12px">
-          <p class="note bad" style="margin:0 0 8px">بيمسح كل حاجة في البرنامج: الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّعك لشاشة أول تشغيل. مفيش رجوع بعد المسح، فخد نسخة احتياطية الأول من تاب النسخ الاحتياطي. الترخيص مش بيتمسح.</p>
+          <p class="note bad" style="margin:0 0 8px">بيمسح كل حاجة في البرنامج: الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّعك لشاشة أول تشغيل. مفيش رجوع بعد المسح، فخد نسخة احتياطية الأول من تاب النسخ الاحتياطي.</p>
+          <p class="note" style="margin:0 0 8px">الترخيص بيفضل زي ما هو: نفس الجهاز ونفس المدة المتبقية. المسح مش بيصفّر التجربة ولا بيلغي ترخيص مدفوع.</p>
           <div class="form-row"><label>اكتب «امسح» للتأكيد</label><input id="reset-word" placeholder="امسح"></div>
           <div style="margin-top:10px"><button class="btn red" data-act="reset-all">امسح كل البيانات وابدأ من جديد</button></div>
         </div></div>
@@ -2789,13 +2806,28 @@ async function screenSettings(tab) {
   if (rst) rst.onclick = async () => {
     const word = (document.querySelector('#reset-word') || {}).value || '';
     if (word.trim() !== 'امسح') return toast('اكتب «امسح» الأول', true);
-    if (!confirm('ده بيمسح كل بيانات المحل نهائي. متأكد؟')) return;
-    try {
-      await api('/reset', { method: 'POST', body: { confirm: 'امسح' } });
-      S.token = null; sessionStorage.removeItem('srcf_token');
-      toast('اتمسح — البرنامج هيفتح على أول تشغيل');
-      setTimeout(() => location.reload(), 900);
-    } catch (e) { toast(e.message, true); }
+    // the last gate is a dialog inside the app, so the warning and the licence line are in
+    // front of him at the moment he presses the button
+    const root = $('#modal-root');
+    root.innerHTML = `<div class="overlay"><div class="modal" style="width:540px">
+      <header><h2>مسح كل البيانات</h2><button class="x" data-close>×</button></header>
+      <div class="body">
+        <div class="note bad">ده بيمسح الأصناف والطاولات والطلبات والموظفين والورديات والمشتريات، ويرجّع البرنامج لشاشة أول تشغيل. مفيش رجوع بعد كده.</div>
+        <p style="margin:10px 0 0;color:#3A4051;font-size:12.5px">الترخيص بيفضل زي ما هو: نفس الجهاز ونفس المدة المتبقية.</p>
+        <p style="margin:10px 0 0;color:#6B7280;font-size:12px">كتبت «امسح» في الخانة. لو متأكد اضغط «امسح نهائي».</p>
+      </div>
+      <div class="foot"><button class="btn red" id="reset-confirm">امسح نهائي</button><button class="btn ghost" data-close>إلغاء</button></div>
+    </div></div>`;
+    root.querySelectorAll('[data-close]').forEach((b) => b.onclick = () => { root.innerHTML = ''; });
+    $('#reset-confirm').onclick = async () => {
+      try {
+        await api('/reset', { method: 'POST', body: { confirm: 'امسح' } });
+        S.token = null; sessionStorage.removeItem('srcf_token');
+        root.innerHTML = '';
+        toast('اتمسح — البرنامج هيفتح على أول تشغيل');
+        setTimeout(() => location.reload(), 900);
+      } catch (e) { toast(e.message, true); }
+    };
   };
   const ls = document.querySelector('[data-act="lic-screen"]');
   if (ls) ls.onclick = () => go('#/license');

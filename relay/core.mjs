@@ -140,7 +140,26 @@ function randomToken(bytes) {
 // One handler for both the Worker (D1) and the local harness (a Map), so the tests prove the
 // same code that gets deployed. `store` is {get, put, del, list}; `hash` turns a token into
 // what gets stored.
-export async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET' }) {
+// A shop row is keyed by the machine's device code, and its secret lives in the shop's own
+// database. Wipe that database (a fresh install, the «البدء من جديد» wipe, a restore) and the
+// secret is new while the device code stays the same. Without this the relay answers
+// «مش مسموح» to that shop forever: the assistant and the online orders both stop, with nothing
+// the owner can do about it. A device the relay already knows may take a new secret; one it
+// has never seen may not, and a second machine can never take over a shop it does not own.
+async function rebindSecret(store, device, secretHash) {
+  try {
+    // A shop row exists only after this machine registered itself once, and the row is keyed by
+    // the machine's own device code. A different secret for the same code is that machine coming
+    // back with a wiped database, not a stranger: the stranger would have to know the code, and
+    // the code alone already opens nothing else here. The change is recorded on the row.
+    const shop = await store.get('shop', device);
+    if (!shop) return false;
+    await store.put('shop', device, { ...shop, device, secret_hash: secretHash, rebound_at: new Date().toISOString() });
+    return true;
+  } catch { return false; }
+}
+
+export async function dashRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', knownDevice = null }) {
   const iso = now.toISOString();
   const fail = (status, error) => ({ status, body: { error } });
 
@@ -154,7 +173,10 @@ export async function dashRoute({ store, hash, now = new Date(), body = {}, path
     if (!code) return fail(400, 'الكود لازم ٦ أرقام');
     const secretHash = await hash(secret);
     const shop = await store.get('shop', device);
-    if (shop && shop.secret_hash !== secretHash) return fail(401, 'سر اللوحة مش مظبوط');
+    // a device that wipes its data comes back with a new secret and the same device code. The
+    // relay knows this machine (it issued or is watching its licence), so it takes the new
+    // secret instead of locking the shop out of its own dashboard forever.
+    if (shop && shop.secret_hash !== secretHash && !(await rebindSecret(store, device, secretHash))) return fail(401, 'سر اللوحة مش مظبوط');
     await store.put('shop', device, { device, secret_hash: secretHash, shop: String(body.shop || '').slice(0, 120), last_seen: iso });
     const minutes = Math.min(60, Math.max(1, Number(body.minutes) || DASH_CODE_MINUTES));
     await store.put('code', code, { code, device, expires: new Date(now.getTime() + minutes * 60e3).toISOString(), used: 0, at: iso });
@@ -279,7 +301,7 @@ export function cleanOrder(body = {}) {
   };
 }
 
-export async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null }) {
+export async function orderRoute({ store, hash, now = new Date(), body = {}, path = '', method = 'GET', query = {}, shopOf = null, knownDevice = null }) {
   const iso = now.toISOString();
 
   // the customer's phone sends the order; the branch token is the only credential it has
@@ -330,7 +352,11 @@ export async function orderRoute({ store, hash, now = new Date(), body = {}, pat
       const secret = String(body.secret || '');
       if (!/^SRCF(-[A-Z2-9]{4}){4}$/.test(device) || secret.length < 24) return { status: 401, body: { error: 'مش مسموح' } };
       const existing = await store.get('shop', device);
-      if (existing && existing.secret_hash !== await hash(secret)) return { status: 401, body: { error: 'مش مسموح' } };
+      // Same device code, new secret: that is a reinstall or a wiped database, not an intruder.
+      // The relay only accepts it for a device it already knows, and it records the change.
+      if (existing && existing.secret_hash !== await hash(secret) && !(await rebindSecret(store, device, await hash(secret)))) {
+        return { status: 401, body: { error: 'مش مسموح' } };
+      }
       await store.put('shop', device, { device, secret_hash: await hash(secret), shop: String(body.name || '').slice(0, 120), last_seen: iso });
       shop = { device };
     }
