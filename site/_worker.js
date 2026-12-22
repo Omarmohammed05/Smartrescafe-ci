@@ -3,15 +3,15 @@
 // release that holds them and handed to the browser from this domain, with range
 // support so a download can resume, and content-disposition so it saves as a file.
 
-const VERSION = 'v0.1.12';
+const VERSION = 'v0.1.13';
 const REPO = 'Omarmohammed05/Smartrescafe-ci';
 
 const FILES = {
-  'SmartResCafe-0.1.12-arm64.dmg': 'application/x-apple-diskimage',
-  'SmartResCafe-0.1.12-x64.dmg': 'application/x-apple-diskimage',
-  'SmartResCafe-Setup-0.1.12.exe': 'application/vnd.microsoft.portable-executable',
-  'SmartResCafe-0.1.12.AppImage': 'application/octet-stream',
-  'SmartResCafe-0.1.12.deb': 'application/vnd.debian.binary-package',
+  'SmartResCafe-0.1.13-arm64.dmg': 'application/x-apple-diskimage',
+  'SmartResCafe-0.1.13-x64.dmg': 'application/x-apple-diskimage',
+  'SmartResCafe-Setup-0.1.13.exe': 'application/vnd.microsoft.portable-executable',
+  'SmartResCafe-0.1.13.AppImage': 'application/octet-stream',
+  'SmartResCafe-0.1.13.deb': 'application/vnd.debian.binary-package',
 };
 
 export default {
@@ -23,7 +23,9 @@ export default {
       if (!FILES[name]) {
         return new Response('الملف مش موجود', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } });
       }
-      const origin = `https://github.com/${REPO}/releases/download/${VERSION}/${encodeURIComponent(name)}`;
+      // The release is in the URL: an asset that was not on the release yet when a browser asked
+      // gets a fresh cache key once it is, instead of a 404 held for a day by the edge.
+      const origin = `https://github.com/${REPO}/releases/download/${VERSION}/${encodeURIComponent(name)}?rel=${VERSION}`;
       const range = request.headers.get('range');
       const upstream = await fetch(origin, {
         headers: range ? { range } : {},
@@ -31,7 +33,8 @@ export default {
         cf: { cacheEverything: true, cacheTtl: 86400 },
       });
       if (upstream.status !== 200 && upstream.status !== 206) {
-        return new Response('تعذّر تحميل الملف', { status: 502, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+        // a failure is never worth remembering
+        return new Response('تعذّر تحميل الملف', { status: 502, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
       }
       const headers = new Headers();
       headers.set('content-type', FILES[name]);
