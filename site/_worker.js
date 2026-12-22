@@ -3,15 +3,15 @@
 // release that holds them and handed to the browser from this domain, with range
 // support so a download can resume, and content-disposition so it saves as a file.
 
-const VERSION = 'v0.1.11';
+const VERSION = 'v0.1.12';
 const REPO = 'Omarmohammed05/Smartrescafe-ci';
 
 const FILES = {
-  'SmartResCafe-0.1.11-arm64.dmg': 'application/x-apple-diskimage',
-  'SmartResCafe-0.1.11-x64.dmg': 'application/x-apple-diskimage',
-  'SmartResCafe-Setup-0.1.11.exe': 'application/vnd.microsoft.portable-executable',
-  'SmartResCafe-0.1.11.AppImage': 'application/octet-stream',
-  'SmartResCafe-0.1.11.deb': 'application/vnd.debian.binary-package',
+  'SmartResCafe-0.1.12-arm64.dmg': 'application/x-apple-diskimage',
+  'SmartResCafe-0.1.12-x64.dmg': 'application/x-apple-diskimage',
+  'SmartResCafe-Setup-0.1.12.exe': 'application/vnd.microsoft.portable-executable',
+  'SmartResCafe-0.1.12.AppImage': 'application/octet-stream',
+  'SmartResCafe-0.1.12.deb': 'application/vnd.debian.binary-package',
 };
 
 export default {
