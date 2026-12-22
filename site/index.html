@@ -89,6 +89,14 @@
   .card h3{font-family:Cairo,sans-serif;font-size:16px;margin:12px 0 6px;font-weight:800}
   .card p{margin:0;color:var(--dim);font-size:13.5px;line-height:1.8}
 
+
+  a.card{display:block;position:relative;transition:border-color .15s, box-shadow .15s}
+  a.card:hover{border-color:#cfe3d7;box-shadow:0 10px 26px rgba(14,48,31,.06)}
+  .cardfoot{display:flex;align-items:center;justify-content:space-between;margin-top:14px;padding-top:12px;border-top:1px solid #eef3ef;color:var(--green);font-size:12.5px;font-weight:700}
+  .cardfoot .arw{width:30px;height:30px;border-radius:50%;background:var(--mint2);border:1px solid #dbe9e0;display:grid;place-items:center;color:var(--deep)}
+  .cardfoot .arw svg{width:14px;height:14px}
+  a.hcard{transition:background .15s}
+  a.hcard:hover{background:#e8f4ec}
   .steps{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin-top:32px}
   .step{background:#fff;border:1px solid var(--line);border-radius:20px;padding:18px}
   .step b{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--mint);color:var(--deep);font-family:Cairo,sans-serif;font-size:15px;margin-bottom:12px}
@@ -207,26 +215,26 @@
     <h2 class="h2">مبني لمطعم وكافيه بيشتغل كل يوم،<br>مش لشركة كبيرة</h2>
   </div>
   <div class="row4">
-    <article class="hcard">
+    <a class="hcard" href="features/tables">
       <div class="toprow"><span class="tg">الصالة</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div>
       <h3>الطاولات والكاشير</h3>
       <p>تفتح الطاولة، تسجل الأصناف، وتحسب الفاتورة من غير ما تسيب الشاشة.</p>
-    </article>
-    <article class="hcard">
+    </a>
+    <a class="hcard" href="features/kitchen">
       <div class="toprow"><span class="tg">التحضير</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div>
       <h3>المطبخ لوحده</h3>
       <p>الطلب الجديد بيوصل للمطبخ بصوت وبانر، وكل سطر ليه حالته.</p>
-    </article>
-    <article class="hcard">
+    </a>
+    <a class="hcard" href="features/recipe">
       <div class="toprow"><span class="tg">المخزون</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div>
       <h3>الوصفة بتحسب التكلفة</h3>
       <p>المخزون بينقص من الوصفة، وتكلفة الصنف بتتحسب من أسعار المواد.</p>
-    </article>
-    <article class="hcard">
+    </a>
+    <a class="hcard" href="features/reports">
       <div class="toprow"><span class="tg">الأرقام</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div>
       <h3>تقارير وأرباح</h3>
       <p>الأرباح من التكلفة الحقيقية للمواد، وتقارير جاهزة للطباعة.</p>
-    </article>
+    </a>
   </div>
 </div></section>
 
@@ -238,146 +246,146 @@
   </div>
   <div class="fgrid">
 
-      <article class="card">
+      <a class="card" href="features/tables">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="7" height="6" rx="1.4"/><rect x="14" y="4" width="7" height="6" rx="1.4"/><rect x="3" y="14" width="7" height="6" rx="1.4"/><rect x="14" y="14" width="7" height="6" rx="1.4"/></svg></span>
         <h3>الطاولات</h3>
         <p>شاشة الطاولات هي نقطة البداية: كل طاولة ليها حالتها (فاضية أو مشغولة) ومجموعها.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/pos">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9.5" cy="19.5" r="1.4"/><circle cx="17.5" cy="19.5" r="1.4"/><path d="M3 4h2.4l2.1 10.2h10.9L20.5 7H6.2"/></svg></span>
         <h3>كاشير سريع</h3>
         <p>الكاشير بيشتغل بالأصناف والأرقام: تختار الصنف، تظبط الكمية والسعر، وتدفع.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/orders">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h10v18l-5-2.5L7 21z"/><path d="M10 8h4M10 12h4"/></svg></span>
         <h3>الطلبات المفتوحة</h3>
         <p>كل طلب مفتوح في البرنامج في مكان واحد، مع حالته ومجموعه والوقت.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/menu">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5h14M5 10h14M5 15h9"/><circle cx="18" cy="17.5" r="2.4"/></svg></span>
         <h3>المنيو والأصناف</h3>
         <p>الأصناف بتتظبط من هنا: الاسم، السعر، التصنيف، الصورة، والباركود.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/kitchen">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11a3.6 3.6 0 1 1 1-7 3.6 3.6 0 0 1 8 0 3.6 3.6 0 1 1 1 7z"/><path d="M7 11v7h10v-7"/><path d="M9.5 18.5h5"/></svg></span>
         <h3>المطبخ</h3>
         <p>شاشة للمطبخ لوحدها: الطلب الجديد بيوصل بصوت وبانر، وكل سطر ليه حالته.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/stock">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8L12 4l8.5 4v8L12 20l-8.5-4z"/><path d="M3.5 8L12 12l8.5-4M12 12v8"/></svg></span>
         <h3>المخزون والمواد</h3>
         <p>المواد الخام ورصيدها، وأقل كمية لكل مادة، والحركة اللي حصلت عليها.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/recipe">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8v5a4 4 0 0 1-8 0z"/><path d="M12 12v5"/><rect x="7" y="17" width="10" height="4" rx="1.2"/></svg></span>
         <h3>الوصفات والتكلفة</h3>
         <p>الوصفة بتربط الصنف بالمواد، وتكلفة الصنف بتتحسب من أسعار المواد.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/purchases">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M15 3v4h4"/><path d="M9 12h6M9 16h4"/></svg></span>
         <h3>المشتريات</h3>
         <p>فاتورة الشراء بتزيد المخزون وبتحدّث سعر المادة، وبتتقفل على المورد.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/profit">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18l5-6 4 3 6-8"/><path d="M15 7h4v4"/></svg></span>
         <h3>الأرباح</h3>
         <p>الأرباح بتتحسب من التكلفة الحقيقية للمواد، مش من رقم تكتبه.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/reports">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V5M4 20h16"/><rect x="7" y="12" width="3" height="6"/><rect x="12" y="8" width="3" height="10"/><rect x="17" y="14" width="3" height="4"/></svg></span>
         <h3>التقارير</h3>
         <p>تقارير المبيعات والمصروفات والورديات، معدة للطباعة.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/invoices">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg></span>
         <h3>بحث الفواتير</h3>
         <p>أي فاتورة قديمة تتلاقى برقمها أو بتاريخها أو باسم العميل.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/callcenter">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h3l1.6 4-2 1.4a11 11 0 0 0 5 5L15 11l4 1.6V16a2 2 0 0 1-2.2 2A15 15 0 0 1 4 5.2 2 2 0 0 1 6 3z"/></svg></span>
         <h3>الكول سنتر</h3>
         <p>استقبال الطلبات على التليفون: بيانات العميل، الأوردر، والتوصيل في شاشة واحدة.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/customers">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 20a5.5 5.5 0 0 1 11 0"/><circle cx="17.5" cy="10.5" r="2.2"/><path d="M15 20a4.6 4.6 0 0 1 6.2-3"/></svg></span>
         <h3>العملاء والولاء</h3>
         <p>بيانات العميل ورصيده ونقاطه وكشف حسابه.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/reservations">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M8 3v4M16 3v4M4 10h16"/><path d="M9 14h3v3"/></svg></span>
         <h3>الحجوزات</h3>
         <p>حجوزات الطاولات بالتاريخ والوقت وعدد الأفراد.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/delivery">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="8" width="11" height="8" rx="1.4"/><path d="M13.5 11h4l3 3v2h-7z"/><circle cx="7" cy="18" r="1.6"/><circle cx="17.5" cy="18" r="1.6"/></svg></span>
         <h3>التوصيل</h3>
         <p>المناطق والدرايفرز وحالة كل أوردر توصيل.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/staff">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.4"/><path d="M5.5 20a6.5 6.5 0 0 1 13 0"/></svg></span>
         <h3>الموظفين والورديات</h3>
         <p>الموظفين ووردياتهم، وكل وردية ليه حركتها.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/roles">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v9M8.5 12h7"/></svg></span>
         <h3>الصلاحيات</h3>
         <p>كل دور وليه شاشات وصلاحيات، والشاشات بتظهر على قد الصلاحية.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/audit">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5.6c0 4.4-2.9 7.4-7 8.9-4.1-1.5-7-4.5-7-8.9V6z"/><path d="M9.2 12l2 2 3.6-3.8"/></svg></span>
         <h3>سجل التعديلات</h3>
         <p>كل تعديل وحذف بيتكتب: مين، وإمتى، وعلى أنهي سجل، وإيه اللي اتغير.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/edit">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10-10-4-4L4 16z"/><path d="M14.5 5.5l4 4"/></svg></span>
         <h3>تعديل أي سجل</h3>
         <p>أي سجل في البرنامج بيتعدل من نفس الشاشة: كليك يمين ثم «تعديل»، أو من الشاشة الخاصة به.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/settings">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v2.4M12 18.6V21M4.2 7.5l2 1.2M17.8 15.3l2 1.2M4.2 16.5l2-1.2M17.8 8.7l2-1.2"/></svg></span>
         <h3>الإعدادات</h3>
         <p>بيانات المحل واللوجو والضريبة والولاء والنسخ الاحتياطي.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/branches">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="7" r="2.4"/><circle cx="18" cy="7" r="2.4"/><circle cx="12" cy="18" r="2.4"/><path d="M8.2 8.2L11 16M15.8 8.2L13 16M8.4 7h7.2"/></svg></span>
         <h3>أكتر من فرع</h3>
         <p>أكتر من فرع على نفس النسخة، وكل صنف ممكن يكون للفرع أو مشترك.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/online">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 4 5.3 4 8.5s-1.4 6.1-4 8.5c-2.6-2.4-4-5.3-4-8.5s1.4-6.1 4-8.5z"/></svg></span>
         <h3>الطلب الأونلاين و QR</h3>
         <p>منيو بكود QR على الطاولة، والعميل يطلب من موبايله من غير تطبيق.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/tracking">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/></svg></span>
         <h3>متابعة الطلب للعميل</h3>
         <p>العميل يتابع حاله أوردره: اتستلم، بيتجهز، جاهز، في الطريق، خلص، أو ملغي.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/assistant">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 4.6L18.5 9.4 13.8 11.2 12 15.8l-1.8-4.6L5.5 9.4l4.7-1.8z"/><path d="M18 16l.9 2.2 2.1.8-2.1.9L18 22l-.9-2.1-2.1-.9 2.1-.8z"/></svg></span>
         <h3>المساعد الذكي</h3>
         <p>زرار عايم في كل شاشة: تسأل بالكتابة أو تصوّر فاتورة مورد، والمساعد يقراها ويوريك ملخص قبل أي حفظ.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/dashboard">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><path d="M3.5 9h17"/><path d="M8 13h3M8 16.5h6"/></svg></span>
         <h3>لوحة المالك على الموبايل</h3>
         <p>موبايلك يشوف المحل من بره بكود ربط، من غير ما تفتح الفرع على النت.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/devices">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="12" height="9" rx="1.6"/><rect x="16.5" y="9" width="4.5" height="10" rx="1.4"/><path d="M7 18h5"/></svg></span>
         <h3>الأجهزة والشبكة</h3>
         <p>أكتر من جهاز على نفس الفرع: كل جهاز ليه جلسته، وجهاز فرعي بيفتح على الرئيسي.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/receipt">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h4"/></svg></span>
         <h3>تصميم الفاتورة</h3>
         <p>شكل الفاتورة والإيصال: ترتيب السطور والحقول ومقاس الورق، مع معاينة بعرض الطابعة.</p>
-      </article>
-      <article class="card">
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
+      <a class="card" href="features/license">
         <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 10h18"/><circle cx="17" cy="14" r="1.4"/></svg></span>
         <h3>الترخيص والتفعيل</h3>
         <p>البرنامج بيفتح بنسخة تجريبية صامتة، وبعدها بيتفعّل بكود الجهاز.</p>
-      </article>
+      <div class="cardfoot"><span>اعرف أكتر</span><span class="arw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></svg></span></div></a>
   </div>
 </div></section>
 
