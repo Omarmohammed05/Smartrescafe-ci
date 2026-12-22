@@ -41,6 +41,15 @@ async function api(path, opts = {}) {
 }
 
 const money = (n) => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2);
+
+// a quantity as it should read: 3 for a counted item, 1.4 كجم for a weighed one
+function qtyShow(line) {
+  const n = Number(line && line.qty) || 0;
+  const txt = Number.isInteger(n) ? String(n) : String(Number(n.toFixed(3)));
+  return line && line.weighed ? txt + ' ' + esc(line.unit || 'كجم') : txt;
+}
+// the stepper's step: whole pieces, or a tenth of a kilo
+const stepOf = (line) => (line && line.weighed ? 0.1 : 1);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -106,6 +115,9 @@ function formModal({ title, fields, values = {}, submitLabel = 'حفظ', onSubmi
         if (f.type === 'textarea') return `<div class="form-row"><label>${esc(f.label)}</label><textarea rows="3" data-f="${f.key}">${esc(v)}</textarea></div>`;
         if (f.type === 'info') return `<div class="form-row"><label>${esc(f.label)}</label>
           <div data-info="${f.key}" style="font-size:13px;padding:2px 0">${f.value == null ? '' : f.value}</div></div>`;
+        if (f.type === 'unit') return `<div class="form-row"><label>${esc(f.label)}</label>
+          <input data-f="${f.key}" value="${esc(v)}" list="unit-suggest" placeholder="كجم">
+          <datalist id="unit-suggest">${(f.options || []).map((u) => `<option value="${esc(u)}"></option>`).join('')}</datalist></div>`;
         if (f.type === 'photo') return `<div class="form-row"><label>${esc(f.label)}</label>
           <div style="display:flex;gap:8px;align-items:center">
             <img data-preview="${f.key}" src="${esc(v || '')}" style="width:46px;height:46px;object-fit:cover;border-radius:6px;border:1px solid #D9DCE6;${v ? '' : 'display:none'}">
@@ -905,13 +917,13 @@ async function screenPos() {
       <div class="cats">${cats.map((c) => `<button data-cat="${c.id}" class="${c.id === cat ? 'active' : ''}">${esc(c.name)}</button>`).join('')}</div>
       <div class="items" id="items">${items.map((i) => `<button class="item" data-item="${i.id}" data-entity="item:${i.id}">
         ${i.image ? `<span class="thumb" style="background-image:url('${esc(i.image)}')"></span>` : ''}
-        <span class="nm">${esc(i.name)}</span><span class="code">${esc(i.barcode || '')}</span><span class="pr">${money(i.price)}</span></button>`).join('')}</div>
+        <span class="nm">${esc(i.name)}</span><span class="code">${esc(i.barcode || '')}</span><span class="pr">${money(i.price)}${i.weighed ? ' / ' + esc(i.unit || 'كجم') : ''}</span></button>`).join('')}</div>
     </div>
     <div class="ord">
       <div class="grid-hd"><span>كمية</span><span>الصنف</span><span>سعر</span><span>إجمالي</span><span></span></div>
       <div class="rows" id="rows">${order.items.length ? order.items.map((i) => `
         <div class="row ${i.status === 'void' ? 'void' : ''} ${S.sel && S.sel.has(i.id) ? 'sel' : ''}" data-line="${i.id}" data-entity="line:${i.id}">
-          <span class="q"><button class="stp" data-step="${i.id}" data-dir="-1">−</button><b data-qty="${i.id}">${i.qty}</b><button class="stp" data-step="${i.id}" data-dir="1">+</button></span>
+          <span class="q"><button class="stp" data-step="${i.id}" data-dir="-1">−</button><b data-qty="${i.id}">${qtyShow(i)}</b><button class="stp" data-step="${i.id}" data-dir="1">+</button></span>
           <span><span>${esc(i.name)}</span>${i.modifiers.length ? `<span class="mods">${i.modifiers.map((m) => esc(m.name)).join(' + ')}</span>` : ''}${i.notes ? `<span class="mods">${esc(i.notes)}</span>` : ''}
             <span class="kstat" data-kstat="${i.id}">${KITCHEN_AR[i.status] || ''}</span></span>
           <span>${money(i.unit_price)}</span>
@@ -1033,14 +1045,27 @@ async function screenPos() {
       });
     } catch { /* offline: the next action will say so */ }
   }, 4000);
-  const addItem = async (itemId, modifiers, note) => {
-    const r = await api('/orders/' + order.id + '/items', { method: 'POST', body: { itemId, qty: 1, modifiers, notes: note } });
+  const addItem = async (itemId, modifiers, note, qty) => {
+    const r = await api('/orders/' + order.id + '/items', { method: 'POST', body: { itemId, qty: qty || 1, modifiers, notes: note } });
     S.order = r.order; screenPos();
   };
+  // a weighed item is not «one of it»: the till asks for the weight and multiplies it by the price
+  const askWeight = (it) => formModal({
+    title: it.name + ' — الكمية',
+    fields: [{ key: 'qty', label: 'الكمية (' + (it.unit || 'كجم') + ')', type: 'number', value: 1 }],
+    values: { qty: 1 },
+    submitLabel: 'ضيف',
+    onSubmit: async (v) => {
+      const q = Number(v.qty);
+      if (!(q > 0)) throw new Error('اكتب كمية أكبر من صفر');
+      await addItem(it.id, [], '', q);
+    },
+  });
   $('#items').addEventListener('click', async (e) => {
     const b = e.target.closest('[data-item]'); if (!b) return;
     const it = items.find((x) => x.id === Number(b.dataset.item));
     if (it && it.modifiers && it.modifiers.length) return modifierModal(it, (mods, note) => addItem(it.id, mods, note));
+    if (it && it.weighed) return askWeight(it);
     addItem(Number(b.dataset.item), [], '');
   });
   $('#rows').addEventListener('click', async (e) => {
@@ -1053,8 +1078,8 @@ async function screenPos() {
       e.stopPropagation();
       const line = (S.order.items || []).find((x) => x.id === Number(st.dataset.step));
       if (!line) return;
-      const next = Number(line.qty) + Number(st.dataset.dir);
-      if (next <= 0) { toast('الكمية ١ — استخدم × للحذف', true); return; }
+      const next = Number((Number(line.qty) + Number(st.dataset.dir) * stepOf(line)).toFixed(3));
+      if (next <= 0) { toast('الكمية خلصت — استخدم × للحذف', true); return; }
       const r = await api('/order-items/' + line.id, { method: 'PATCH', body: { qty: next } });
       S.order = r.order; screenPos(); return;
     }
@@ -2909,10 +2934,11 @@ async function editItem(item, only, presetCategory) {
     { key: 'name', label: 'الاسم' },
     { key: 'name_en', label: 'الاسم بالإنجليزي' },
     { key: 'category_id', label: 'التصنيف', type: 'select', options: cats.map((c) => ({ value: c.id, label: c.name })) },
-    { key: 'price', label: 'سعر البيع', type: 'number' },
+    { key: 'weighed', label: 'بيع بالوزن', type: 'check', hint: 'السعر للوحدة، والكمية تتحسب بكسر زي ١٫٤' },
+    { key: 'price', label: 'سعر البيع (للوحدة)', type: 'number' },
     { key: 'cost', label: 'التكلفة', type: 'number' },
     { key: 'barcode', label: 'الباركود' },
-    { key: 'unit', label: 'الوحدة' },
+    { key: 'unit', label: 'وحدة القياس', type: 'unit', options: ['كجم', 'جرام', 'لتر', 'مل', 'قطعة', 'حبة'] },
     { key: 'kitchen_printer_id', label: 'طابعة المطبخ', type: 'select', options: [{ value: '', label: '—' }, ...pr.printers.map((x) => ({ value: x.id, label: x.name }))] },
     { key: 'active', label: 'ظاهر في المنيو', type: 'check', hint: 'مفعّل' },
     { key: 'image', label: 'صورة الصنف', type: 'photo' },

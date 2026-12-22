@@ -216,7 +216,8 @@ function orderFull(db, orderId) {
     LEFT JOIN users w ON w.id=o.waiter_id LEFT JOIN drivers d ON d.id=o.driver_id
     LEFT JOIN zones z ON z.id=o.zone_id WHERE o.id=?`).get(orderId);
   if (!o) return null;
-  o.items = db.prepare('SELECT * FROM order_items WHERE order_id=? ORDER BY id').all(orderId)
+  o.items = db.prepare(`SELECT oi.*, COALESCE(i.unit,'حبة') unit, COALESCE(i.weighed,0) weighed
+      FROM order_items oi LEFT JOIN items i ON i.id=oi.item_id WHERE oi.order_id=? ORDER BY oi.id`).all(orderId)
     .map((i) => ({ ...i, modifiers: i.modifiers ? JSON.parse(i.modifiers) : [] }));
   o.payments = db.prepare('SELECT * FROM payments WHERE order_id=? ORDER BY id').all(orderId);
   return o;
@@ -1441,10 +1442,10 @@ function createServer(opts = {}) {
         if (!b.name) return json(res, 400, { error: 'الاسم مطلوب' });
         // branch_id left empty means the item belongs to every branch, which is how a shop with
         // one menu keeps working; a branch id makes it that branch's own item and price
-        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort,min_qty,branch_id)
-          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
+        const id = db.prepare(`INSERT INTO items(category_id,name,name_en,code,barcode,price,cost,tax_rate,unit,kitchen_printer_id,notes,sort,min_qty,branch_id,weighed)
+          VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(b.category_id || null, b.name, b.name_en || null, b.code || null, b.barcode || null,
           Number(b.price || 0), Number(b.cost || 0), b.tax_rate ?? null, b.unit || 'حبة', b.kitchen_printer_id || null, b.notes || null, b.sort || 0,
-          Number(b.min_qty || 0), b.branch_id ? Number(b.branch_id) : null).lastInsertRowid;
+          Number(b.min_qty || 0), b.branch_id ? Number(b.branch_id) : null, b.weighed ? 1 : 0).lastInsertRowid;
         audit(db, user.id, 'item_create', 'item', id, b);
         return json(res, 200, { item: db.prepare('SELECT * FROM items WHERE id=?').get(id) });
       }
@@ -1455,7 +1456,7 @@ function createServer(opts = {}) {
         if (!row) return json(res, 404, { error: 'الصنف مش موجود' });
         if (req.method === 'PATCH') {
           const b = await readBody(req);
-          const fields = ['category_id', 'name', 'name_en', 'code', 'barcode', 'price', 'cost', 'tax_rate', 'unit', 'kitchen_printer_id', 'active', 'notes', 'sort', 'min_qty'];
+          const fields = ['category_id', 'name', 'name_en', 'code', 'barcode', 'price', 'cost', 'tax_rate', 'unit', 'kitchen_printer_id', 'active', 'notes', 'sort', 'min_qty', 'weighed'];
           const sets = []; const vals = [];
           for (const f of fields) if (b[f] !== undefined) { sets.push(`${f}=?`); vals.push(b[f]); }
           if (!sets.length) return json(res, 400, { error: 'مفيش حاجة تتعدل' });

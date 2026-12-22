@@ -103,7 +103,7 @@ export default `<!doctype html>
       <div id="qty-bar" class="hide" style="display:flex;align-items:center;gap:10px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
         <b id="qty-name" style="flex:1;font-size:16px"></b>
         <button class="ghost" id="qty-minus" style="width:46px;font-size:20px">−</button>
-        <b id="qty-val" style="min-width:34px;text-align:center;font-size:18px">1</b>
+        <input id="qty-in" inputmode="decimal" style="width:70px;text-align:center;font-size:17px;font-weight:800" value="1">
         <button class="ghost" id="qty-plus" style="width:46px;font-size:20px">+</button>
         <button id="qty-add" style="min-width:120px">ضيف للأوردر</button>
       </div>
@@ -259,22 +259,36 @@ function drawCats() {
   $('cats').innerHTML = menu.map((c) => '<button class="' + (c.id === cat ? 'on' : '') + '" data-id="' + c.id + '">' + c.name + '</button>').join('');
   $('cats').querySelectorAll('button').forEach((el) => el.onclick = () => { cat = Number(el.dataset.id); drawCats(); drawItems(); });
 }
-let pick = null, pickQty = 1;
+let pick = null, pickQty = 1, pickItemRow = null;
+// a weighed item shows what its unit costs, so «15.00» on the tile is never read as a piece
+function priceLine(i) {
+  const p = Number(i.price || 0).toFixed(2);
+  return i.weighed ? p + ' / ' + (i.unit || 'كجم') : p;
+}
 function drawItems() {
   const c = menu.find((x) => x.id === cat) || { items: [] };
-  $('items').innerHTML = (c.items || []).map((i) => '<div class="item" data-id="' + i.id + '"><b>' + i.name + '</b><span>اضغط تحدد الكمية</span></div>').join('');
+  $('items').innerHTML = (c.items || []).map((i) => '<div class="item" data-id="' + i.id + '"><b>' + i.name + '</b><span>' + priceLine(i) + '</span></div>').join('');
   $('items').querySelectorAll('.item').forEach((el) => el.onclick = () => pickItem(Number(el.dataset.id)));
 }
 // the waiter says how many before it goes on the order, so a table of four teas is one tap
 function pickItem(itemId) {
   const c = menu.find((x) => x.id === cat) || { items: [] };
   const it = (c.items || []).find((x) => x.id === itemId) || {};
-  pick = itemId; pickQty = 1;
-  $('qty-name').textContent = it.name || '';
-  $('qty-val').textContent = '1';
+  pick = itemId; pickItemRow = it; pickQty = 1;
+  $('qty-name').textContent = (it.name || '') + (it.weighed ? ' (' + (it.unit || 'كجم') + ')' : '');
+  $('qty-in').value = '1';
   $('qty-bar').classList.remove('hide');
+  $('qty-in').focus();
 }
-function setQty(n) { pickQty = Math.max(1, Math.min(99, n)); $('qty-val').textContent = String(pickQty); }
+// a weighed item takes 1.4; a counted one only takes whole pieces
+function setQty(n) {
+  const weighed = !!(pickItemRow && pickItemRow.weighed);
+  const min = weighed ? 0.05 : 1;
+  let v = weighed ? Number(Number(n).toFixed(3)) : Math.round(Number(n));
+  if (!Number.isFinite(v) || v < min) v = min;
+  pickQty = v;
+  $('qty-in').value = String(v);
+}
 async function addItem(itemId, qty) {
   banner('');
   const op = { method: 'POST', path: '/orders/' + order.id + '/items', body: { itemId, qty: qty || 1 }, opId: 'i-' + order.id + '-' + itemId + '-' + Date.now() };
@@ -283,8 +297,9 @@ async function addItem(itemId, qty) {
   if (r.status !== 200) { banner((r.body && r.body.error) || 'الصنف ماضافش'); return; }
   order = r.body.order; drawOrder();
 }
-$('qty-minus').onclick = () => setQty(pickQty - 1);
-$('qty-plus').onclick = () => setQty(pickQty + 1);
+$('qty-minus').onclick = () => setQty(pickQty - (pickItemRow && pickItemRow.weighed ? 0.1 : 1));
+$('qty-plus').onclick = () => setQty(pickQty + (pickItemRow && pickItemRow.weighed ? 0.1 : 1));
+$('qty-in').oninput = () => { const v = Number($('qty-in').value); if (Number.isFinite(v) && v > 0) pickQty = v; };
 $('qty-add').onclick = async () => { if (!pick) return; const id = pick, n = pickQty; pick = null; $('qty-bar').classList.add('hide'); await addItem(id, n); };
 function drawOrder() {
   const lines = (order.items || []).filter((l) => l.status !== 'void');
@@ -292,9 +307,10 @@ function drawOrder() {
   // drop; once it is sent the food is being made and only the cashier touches it
   $('lines').innerHTML = lines.map((l) => {
     const mine = l.status === 'new';
+    const qtyTxt = (Number.isInteger(Number(l.qty)) ? String(l.qty) : String(Number(Number(l.qty).toFixed(3)))) + (l.weighed ? ' ' + (l.unit || 'كجم') : '');
     const ctrl = mine
-      ? '<span class="qtyctl"><button class="ghost" data-minus="' + l.id + '">−</button><b>' + l.qty + '</b><button class="ghost" data-plus="' + l.id + '">+</button></span><button class="ghost del" data-del="' + l.id + '">حذف</button>'
-      : '<b>× ' + l.qty + '</b>';
+      ? '<span class="qtyctl"><button class="ghost" data-minus="' + l.id + '">−</button><b>' + qtyTxt + '</b><button class="ghost" data-plus="' + l.id + '">+</button></span><button class="ghost del" data-del="' + l.id + '">حذف</button>'
+      : '<b>× ' + qtyTxt + '</b>';
     return '<tr><td>' + l.name + '</td><td>' + ctrl + '</td><td>' + (mine ? 'لسه' : 'اتبعت للمطبخ') + '</td></tr>';
   }).join('') || '<tr><td class="note">مفيش أصناف لسه</td></tr>';
   $('lines').querySelectorAll('[data-plus]').forEach((b) => b.onclick = () => setLine(Number(b.dataset.plus), +1));
@@ -309,7 +325,8 @@ function drawOrder() {
 async function setLine(lineId, delta) {
   const line = (order.items || []).find((l) => l.id === lineId);
   if (!line) return;
-  const qty = Number(line.qty) + delta;
+  const step = line.weighed ? 0.1 : 1;
+  const qty = Number((Number(line.qty) + delta * step).toFixed(3));
   if (qty <= 0) return delLine(lineId);
   banner('');
   const op = { method: 'PATCH', path: '/order-items/' + lineId, body: { qty }, opId: 'q-' + lineId + '-' + qty + '-' + Date.now() };

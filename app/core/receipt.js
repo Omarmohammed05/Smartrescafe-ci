@@ -1,4 +1,12 @@
 'use strict';
+// 1.4 kg, not 1.4: a weighed line prints its unit beside the number, and a counted line stays a
+// plain whole number so the ticket does not fill up with «حبة»
+function qtyText(qty, unit, weighed) {
+  const n = Number(qty);
+  const num = Number.isFinite(n) ? String(Number(n.toFixed(3))) : String(qty);
+  return weighed ? num + ' ' + (unit || 'كجم') : num;
+}
+
 const { getSetting } = require('./db');
 const designCore = require('./receipt-design');
 
@@ -17,7 +25,9 @@ function buildReceiptModel(db, orderId, opts = {}) {
   const showMoney = !kitchen || Boolean(getSetting(db, 'kitchen_show_prices', false));
   const order = db.prepare('SELECT * FROM orders WHERE id=?').get(orderId);
   if (!order) throw new Error('الطلب مش موجود');
-  const items = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status<>'void' ORDER BY id").all(orderId);
+  const items = db.prepare(`SELECT oi.*, COALESCE(i.unit,'حبة') unit, COALESCE(i.weighed,0) weighed
+    FROM order_items oi LEFT JOIN items i ON i.id=oi.item_id
+    WHERE oi.order_id=? AND oi.status<>'void' ORDER BY oi.id`).all(orderId);
   const payments = db.prepare('SELECT * FROM payments WHERE order_id=? ORDER BY id').all(orderId);
   const table = order.table_id ? db.prepare('SELECT name FROM tables WHERE id=?').get(order.table_id) : null;
   const cashier = order.cashier_id ? db.prepare('SELECT name FROM users WHERE id=?').get(order.cashier_id) : null;
@@ -58,7 +68,7 @@ function buildReceiptModel(db, orderId, opts = {}) {
       ...(cashier && showMoney && getSetting(db, 'receipt_show_cashier', true) ? [{ key: 'cashier', label: 'كاشير', value: cashier.name }] : []),
     ],
     items: items.map((it) => ({
-      qty: it.qty, name: it.name,
+      qty: qtyText(it.qty, it.unit, it.weighed), name: it.name,
       modifiers: it.modifiers ? JSON.parse(it.modifiers) : [],
       unit: showMoney ? money(it.unit_price) : '', total: showMoney ? money(it.line_total) : '', notes: it.notes || '',
     })),
