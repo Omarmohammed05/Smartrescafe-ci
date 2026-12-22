@@ -1,0 +1,23 @@
+import fs from 'node:fs';
+const list = await fetch('http://127.0.0.1:9370/json', { signal: AbortSignal.timeout(3000) }).then((r) => r.json());
+const page = list.find((t) => t.type === 'page');
+if (!page) { console.log('no page', JSON.stringify(list).slice(0, 200)); process.exit(1); }
+const ws = new WebSocket(page.webSocketDebuggerUrl);
+await new Promise((r) => { ws.onopen = r; });
+let id = 0; const pend = new Map();
+ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend.has(m.id)) { pend.get(m.id)(m); pend.delete(m.id); } };
+const cmd = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (expr) => (await cmd('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result?.result?.value;
+await cmd('Page.enable'); await cmd('Runtime.enable');
+await ev(`sessionStorage.setItem('srcf_token','xnet-owner-token'); 'ok'`);
+await cmd('Page.reload');
+await new Promise((r) => setTimeout(r, 6000));
+await ev(`location.hash='#/kitchen'; 'ok'`);
+await new Promise((r) => setTimeout(r, 6000));
+const txt = await ev(`document.body.innerText.replace(/\\s+/g,' ').slice(0,160)`);
+const has = await ev(`(() => { const c=[...document.querySelectorAll('*')].find(e=>e.children.length===0 && e.textContent.trim()==='#0022'); if(!c) return 'not on board'; c.scrollIntoView({block:'center'}); return 'found'; })()`);
+await new Promise((r) => setTimeout(r, 1200));
+const shot = await cmd('Page.captureScreenshot', { format: 'png' });
+fs.writeFileSync('/downloads/xnet-kitchen.png', Buffer.from(shot.result.data, 'base64'));
+console.log(JSON.stringify({ has, txt: txt.slice(0, 100) }));
+process.exit(0);

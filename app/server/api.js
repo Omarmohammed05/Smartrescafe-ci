@@ -670,7 +670,12 @@ function createServer(opts = {}) {
       // role permissions: the screen hides what a role cannot do, and this refuses it anyway
       const perms = permsOf(db, user);
       const need = permFor(req.method, p);
-      if (need && !can(perms, need)) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
+      // a waiter owns his own line until the kitchen has it: changing or dropping that line is his
+      // job, so the void permission does not stand in the way of a line that has not been sent.
+      // branchperm decides whether this particular line is his and still unsent.
+      const ownUnsentLine = user.role === 'waiter' && /^\/api\/order-items\/\d+$/.test(p) && ['PATCH', 'DELETE'].includes(req.method)
+        && require('../core/branchperm').check(db, { path: p.replace(/^\/api/, ''), method: req.method, body: {} }, user).ok;
+      if (need && !can(perms, need) && !ownUnsentLine) return json(res, 403, { error: `مالكش صلاحية: ${PERMS[need] || need}` });
 
 
 
@@ -1121,13 +1126,24 @@ function createServer(opts = {}) {
 
       if ((m = p.match(/^\/api\/orders\/(\d+)\/send$/)) && req.method === 'POST') {
         const orderId = Number(m[1]);
+        const b2 = await readBody(req);
         const pending = db.prepare("SELECT * FROM order_items WHERE order_id=? AND status='new'").all(orderId);
         if (!pending.length) return json(res, 400, { error: 'مفيش أصناف جديدة تتبعت' });
-        const model = receipt.buildReceiptModel(db, orderId, { kind: 'kitchen' });
-        model.meta = [{ label: 'مطبخ', value: 'طلب جديد' }, ...model.meta];
-        const res2 = await printService.printModel(db, model, { kind: 'kitchen', orderId, renderPng, outDir, userId: user.id });
+        // Sending belongs to the kitchen, not to the printer: a shop with no printer, or one whose
+        // printer is off, still gets its lines marked as sent, and the answer says what happened to
+        // the ticket instead of refusing the send.
+        let printed = null;
+        if (b2.print !== false) {
+          const model = receipt.buildReceiptModel(db, orderId, { kind: 'kitchen' });
+          model.meta = [{ label: 'مطبخ', value: 'طلب جديد' }, ...model.meta];
+          try {
+            printed = await printService.printModel(db, model, { kind: 'kitchen', orderId, renderPng, outDir, userId: user.id });
+          } catch (e) {
+            printed = { ok: false, error: e.message };
+          }
+        }
         db.prepare("UPDATE order_items SET status='sent', sent_at=? WHERE order_id=? AND status='new'").run(nowLocal(), orderId);
-        return json(res, 200, { print: res2, order: orderFull(db, orderId) });
+        return json(res, 200, { print: printed, sent: pending.length, order: orderFull(db, orderId) });
       }
 
       if ((m = p.match(/^\/api\/orders\/(\d+)\/pay$/)) && req.method === 'POST') {

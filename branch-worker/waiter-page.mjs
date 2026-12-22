@@ -47,6 +47,10 @@ export default `<!doctype html>
   .banner{display:none;background:#FFFBF0;color:#8A6D12;border:1px solid var(--gold);border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:15px;font-weight:700}
   .banner.on{display:block}
   .err{color:var(--bad);font-size:15px;min-height:22px;margin-top:10px}
+  .qtyctl{display:inline-flex;align-items:center;gap:6px;margin-inline-end:8px}
+  .qtyctl button{width:38px;padding:6px 0;font-size:18px;line-height:1}
+  .qtyctl b{min-width:22px;text-align:center}
+  .del{color:var(--bad);padding:6px 10px;font-size:14px}
   .hide{display:none !important}
 </style>
 </head>
@@ -65,6 +69,7 @@ export default `<!doctype html>
     <p class="note">الكود اللي على شاشة الكاشير، بيتكتب مرة واحدة على التابلت.</p>
     <input id="code" inputmode="numeric" maxlength="6" placeholder="000000">
     <div class="err" id="e-code"></div>
+    <div class="note" id="code-wait" style="text-align:center;margin-top:6px"></div>
     <p><button id="go-code" style="width:100%">دخول الفرع</button></p>
   </section>
 
@@ -95,11 +100,19 @@ export default `<!doctype html>
       <h2>المنيو</h2>
       <div class="cats" id="cats"></div>
       <div class="items" id="items"></div>
+      <div id="qty-bar" class="hide" style="display:flex;align-items:center;gap:10px;margin-top:12px;border-top:1px solid var(--line);padding-top:12px">
+        <b id="qty-name" style="flex:1;font-size:16px"></b>
+        <button class="ghost" id="qty-minus" style="width:46px;font-size:20px">−</button>
+        <b id="qty-val" style="min-width:34px;text-align:center;font-size:18px">1</b>
+        <button class="ghost" id="qty-plus" style="width:46px;font-size:20px">+</button>
+        <button id="qty-add" style="min-width:120px">ضيف للأوردر</button>
+      </div>
     </div>
     <div class="bar">
       <button class="ghost" id="back">الترابيزات</button>
       <span class="sum" id="sum"></span>
-      <button id="send">إرسال للمطبخ</button>
+      <button class="ghost" id="send-noprint">إرسال من غير طباعة</button>
+      <button id="send">إرسال وطباعة</button>
     </div>
   </section>
 </div>
@@ -140,7 +153,12 @@ function openSocket() {
   ws = new WebSocket(HUB.replace(/^http/, 'ws') + '/b/' + BID + '/ws?role=secondary&session=' + encodeURIComponent(session));
   ws.onmessage = async (ev) => {
     let m; try { m = JSON.parse(ev.data); } catch { return; }
-    if (m.t === 'key') { key = await unwrapKey(m.blob, sessionCode); start(); return; }
+    if (m.t === 'key') {
+      try { key = await unwrapKey(m.blob, sessionCode); }
+      catch { codeWaiting(false); $('e-code').textContent = 'الكود مش مطابق — اعمل «كود ربط جديد» من البرنامج'; return; }
+      codeWaiting(false);
+      start(); return;
+    }
     if (m.t === 'main-offline') { mainClosed = true; banner('الجهاز الرئيسي مقفول — الطلبات بتتحفظ وهتتبعت لوحدها'); return; }
     if (m.t === 'main-online') { mainClosed = false; banner(''); flushQueue(); return; }
     if (m.t === 'hello') { if (!m.main) banner('الجهاز الرئيسي مقفول — استنى لما يفتح'); return; }
@@ -182,6 +200,9 @@ async function flushQueue() {
 
 // ---- screens ---------------------------------------------------------------------------
 async function start() {
+  clearTimeout(pairTimer);
+  codeWaiting(false);
+  $('e-code').textContent = '';
   $('s-code').classList.add('hide');
   const r = await call({ path: '/users' });
   waiters = (r.body && r.body.users || []).filter((u) => u.role === 'waiter');
@@ -238,53 +259,128 @@ function drawCats() {
   $('cats').innerHTML = menu.map((c) => '<button class="' + (c.id === cat ? 'on' : '') + '" data-id="' + c.id + '">' + c.name + '</button>').join('');
   $('cats').querySelectorAll('button').forEach((el) => el.onclick = () => { cat = Number(el.dataset.id); drawCats(); drawItems(); });
 }
+let pick = null, pickQty = 1;
 function drawItems() {
   const c = menu.find((x) => x.id === cat) || { items: [] };
-  $('items').innerHTML = (c.items || []).map((i) => '<div class="item" data-id="' + i.id + '"><b>' + i.name + '</b><span>اضغط تضيف</span></div>').join('');
-  $('items').querySelectorAll('.item').forEach((el) => el.onclick = () => addItem(Number(el.dataset.id)));
+  $('items').innerHTML = (c.items || []).map((i) => '<div class="item" data-id="' + i.id + '"><b>' + i.name + '</b><span>اضغط تحدد الكمية</span></div>').join('');
+  $('items').querySelectorAll('.item').forEach((el) => el.onclick = () => pickItem(Number(el.dataset.id)));
 }
-async function addItem(itemId) {
+// the waiter says how many before it goes on the order, so a table of four teas is one tap
+function pickItem(itemId) {
+  const c = menu.find((x) => x.id === cat) || { items: [] };
+  const it = (c.items || []).find((x) => x.id === itemId) || {};
+  pick = itemId; pickQty = 1;
+  $('qty-name').textContent = it.name || '';
+  $('qty-val').textContent = '1';
+  $('qty-bar').classList.remove('hide');
+}
+function setQty(n) { pickQty = Math.max(1, Math.min(99, n)); $('qty-val').textContent = String(pickQty); }
+async function addItem(itemId, qty) {
   banner('');
-  const op = { method: 'POST', path: '/orders/' + order.id + '/items', body: { itemId, qty: 1 }, opId: 'i-' + order.id + '-' + itemId + '-' + Date.now() };
+  const op = { method: 'POST', path: '/orders/' + order.id + '/items', body: { itemId, qty: qty || 1 }, opId: 'i-' + order.id + '-' + itemId + '-' + Date.now() };
   const r = await call(op);
-  if (r.offline) { hold(op); return; }
+  if (r.offline) { hold(op); banner('الطلب محفوظ — هيتبعت لما الجهاز الرئيسي يفتح'); return; }
   if (r.status !== 200) { banner((r.body && r.body.error) || 'الصنف ماضافش'); return; }
   order = r.body.order; drawOrder();
 }
+$('qty-minus').onclick = () => setQty(pickQty - 1);
+$('qty-plus').onclick = () => setQty(pickQty + 1);
+$('qty-add').onclick = async () => { if (!pick) return; const id = pick, n = pickQty; pick = null; $('qty-bar').classList.add('hide'); await addItem(id, n); };
 function drawOrder() {
   const lines = (order.items || []).filter((l) => l.status !== 'void');
-  $('lines').innerHTML = lines.map((l) => '<tr><td>' + l.name + '</td><td>× ' + l.qty + '</td><td>' + (l.status === 'new' ? 'لسه' : 'اتبعت') + '</td></tr>').join('') || '<tr><td class="note">مفيش أصناف لسه</td></tr>';
+  // a line still marked «لسه» has not gone to the kitchen, so it is the waiter's to change or
+  // drop; once it is sent the food is being made and only the cashier touches it
+  $('lines').innerHTML = lines.map((l) => {
+    const mine = l.status === 'new';
+    const ctrl = mine
+      ? '<span class="qtyctl"><button class="ghost" data-minus="' + l.id + '">−</button><b>' + l.qty + '</b><button class="ghost" data-plus="' + l.id + '">+</button></span><button class="ghost del" data-del="' + l.id + '">حذف</button>'
+      : '<b>× ' + l.qty + '</b>';
+    return '<tr><td>' + l.name + '</td><td>' + ctrl + '</td><td>' + (mine ? 'لسه' : 'اتبعت للمطبخ') + '</td></tr>';
+  }).join('') || '<tr><td class="note">مفيش أصناف لسه</td></tr>';
+  $('lines').querySelectorAll('[data-plus]').forEach((b) => b.onclick = () => setLine(Number(b.dataset.plus), +1));
+  $('lines').querySelectorAll('[data-minus]').forEach((b) => b.onclick = () => setLine(Number(b.dataset.minus), -1));
+  $('lines').querySelectorAll('[data-del]').forEach((b) => b.onclick = () => delLine(Number(b.dataset.del)));
   $('sum').textContent = 'الإجمالي ' + Number(order.total || 0).toFixed(2);
-  $('order-note').textContent = 'تغيير كمية أو إلغاء صنف بيتعمل من الكاشير.';
+  const sent = lines.some((l) => l.status !== 'new');
+  $('order-note').textContent = sent
+    ? 'الأصناف اللي اتبعتت للمطبخ مينفعش تتغير من هنا — كمّل أو صلّح مع الكاشير.'
+    : 'الكمية والحذف متاحين للأصناف اللي لسه ما اتبعتتش.';
+}
+async function setLine(lineId, delta) {
+  const line = (order.items || []).find((l) => l.id === lineId);
+  if (!line) return;
+  const qty = Number(line.qty) + delta;
+  if (qty <= 0) return delLine(lineId);
+  banner('');
+  const op = { method: 'PATCH', path: '/order-items/' + lineId, body: { qty }, opId: 'q-' + lineId + '-' + qty + '-' + Date.now() };
+  const r = await call(op);
+  if (r.offline) { hold(op); banner('التعديل محفوظ — هيتبعت لما الجهاز الرئيسي يفتح'); return; }
+  if (r.status !== 200) { banner((r.body && r.body.error) || 'الكمية ماتغيرتش'); return; }
+  const fresh = await call({ path: '/orders/' + order.id });
+  if (fresh.body && fresh.body.order) order = fresh.body.order;
+  drawOrder();
+}
+async function delLine(lineId) {
+  banner('');
+  const op = { method: 'DELETE', path: '/order-items/' + lineId, opId: 'd-' + lineId + '-' + Date.now() };
+  const r = await call(op);
+  if (r.offline) { hold(op); banner('الحذف محفوظ — هيتبعت لما الجهاز الرئيسي يفتح'); return; }
+  if (r.status !== 200) { banner((r.body && r.body.error) || 'الصنف ماحذفش'); return; }
+  const fresh = await call({ path: '/orders/' + order.id });
+  if (fresh.body && fresh.body.order) order = fresh.body.order;
+  drawOrder();
 }
 
-async function send() {
-  const op = { method: 'POST', path: '/orders/' + order.id + '/send', body: {}, opId: 's-' + order.id + '-' + Date.now() };
+// Sending is about the kitchen, not the printer: a shop with no printer still sends, and the
+// page says so instead of stopping the order.
+async function send(print) {
+  banner('');
+  const op = { method: 'POST', path: '/orders/' + order.id + '/send', body: { print: print !== false }, opId: 's-' + order.id + '-' + Date.now() };
   const r = await call(op);
-  if (r.offline) { hold(op); return; }
-  if (r.status === 200) {
-    banner('الطلب راح المطبخ ✓');
-    if (r.body && r.body.order) { order = r.body.order; drawOrder(); }
-  }
-  else banner((r.body && r.body.error) || 'الإرسال مامشيش');
+  if (r.offline) { hold(op); banner('الإرسال محفوظ — هيتبعت لما الجهاز الرئيسي يفتح'); return; }
+  if (r.status !== 200) { banner((r.body && r.body.error) || 'الإرسال مامشيش'); return; }
+  if (r.body && r.body.order) { order = r.body.order; drawOrder(); }
+  const pr = (r.body && r.body.print) || null;
+  if (print === false) banner('الطلب راح المطبخ ✓ — من غير طباعة');
+  else if (pr && pr.ok) banner('الطلب راح المطبخ ✓ — والتذكرة طبعت');
+  else banner('الطلب راح المطبخ ✓ — التذكرة ماتطبعتش' + (pr && pr.error ? ' (' + pr.error + ')' : ' (مفيش طابعة متظبطة)'));
 }
 
 // ---- boot ------------------------------------------------------------------------------
-let sessionCode = '';
+let sessionCode = '', pairTimer = null;
+// A code the server accepted is not the same as a Mac that answered. Between the two the page
+// used to sit there saying nothing, so a dead link looked exactly like a page that ignored the
+// code. Every state now has a line the waiter can read, and waiting has an end.
+function codeWaiting(on) {
+  $('code-wait').textContent = on ? 'الكود اتقبل — بندور على الجهاز الرئيسي…' : '';
+}
+function giveUpSoon() {
+  clearTimeout(pairTimer);
+  pairTimer = setTimeout(() => {
+    if (key) return;
+    $('go-code').disabled = false;
+    codeWaiting(false);
+    $('e-code').textContent = 'الجهاز الرئيسي مش راد. اتأكد إن البرنامج مفتوح على الماك وإن «ربط الأجهزة» شغال، وبعدين اعمل «كود ربط جديد» واضغط دخول الفرع تاني.';
+  }, 8000);
+}
 $('go-code').onclick = async () => {
   const code = $('code').value.trim();
+  $('e-code').textContent = '';
   if (code.length !== 6) { $('e-code').textContent = 'الكود ٦ أرقام'; return; }
   $('go-code').disabled = true;
+  codeWaiting(true);
   const r = await fetch(HUB + '/b/' + BID + '/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) }).then((x) => x.json()).catch(() => ({}));
-  $('go-code').disabled = false;
-  if (!r.session) { $('e-code').textContent = r.error || 'الكود مامشيش'; return; }
+  if (!r.session) { $('go-code').disabled = false; codeWaiting(false); $('e-code').textContent = r.error || 'الكود مامشيش'; return; }
   session = r.session; sessionCode = code;
+  if (r.main === false) $('e-code').textContent = 'الجهاز الرئيسي مقفول — افتح البرنامج على الماك وشغّل «ربط الأجهزة»';
   openSocket();
+  giveUpSoon();
 };
 $('go-login').onclick = login;
 $('pin').onkeydown = (e) => { if (e.key === 'Enter') login(); };
 $('back').onclick = showTables;
-$('send').onclick = send;
+$('send').onclick = () => send(true);
+$('send-noprint').onclick = () => send(false);
 $('out').onclick = () => { token = ''; waiter = null; order = null; $('who').textContent = ''; $('out').classList.add('hide'); $('s-order').classList.add('hide'); $('s-login').classList.remove('hide'); };
 if (!BID) { $('s-code').innerHTML = '<h2>الرابط ناقص</h2><p class="note">افتح الصفحة من الكود اللي على شاشة الكاشير.</p>'; }
 </script>

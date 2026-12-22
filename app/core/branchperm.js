@@ -55,9 +55,12 @@ function check(db, op, user) {
   // a waiter edits and voids only the lines on his own orders
   const lineMatch = path.match(/^\/order-items\/(\d+)/);
   if (lineMatch) {
-    const row = db.prepare('SELECT oi.id, o.waiter_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.id=?').get(Number(lineMatch[1]));
+    const row = db.prepare('SELECT oi.id, oi.status, o.waiter_id FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE oi.id=?').get(Number(lineMatch[1]));
     if (!row) return deny(404, 'الصنف مش موجود');
     if (Number(row.waiter_id) !== Number(user.id)) return deny(403, 'الصنف ده مش بتاعك');
+    // the waiter owns a line until the kitchen has it: after that, changing or dropping it is the
+    // cashier's call, because the food is already being made
+    if (method !== 'GET' && String(row.status) !== 'new') return deny(403, 'الصنف اتبعت للمطبخ — التعديل من الكاشير');
   }
   if ((method === 'POST' || method === 'PATCH') && /^\/orders\/\d+/.test(path)) {
     const om = path.match(/^\/orders\/(\d+)/);
