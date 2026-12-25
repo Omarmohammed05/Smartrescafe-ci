@@ -1,7 +1,7 @@
 {
   "name": "smartrescafe",
   "productName": "Smart ResCafe",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Smart ResCafe - restaurant and cafe management (offline desktop)",
   "homepage": "https://smartrescafe.pages.dev",
   "main": "app/main.js",
@@ -74,10 +74,11 @@
     },
     "win": {
       "target": [
+        "zip",
         "nsis"
       ],
       "icon": "build/icon.png",
-      "artifactName": "SmartResCafe-Setup-${version}.${ext}"
+      "artifactName": "SmartResCafe-${version}-win-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
