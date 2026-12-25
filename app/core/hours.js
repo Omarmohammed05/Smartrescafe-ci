@@ -81,12 +81,20 @@ function nextOpen(hours, from = Date.now(), maxDays = 14) {
 }
 
 // The shape that goes out with the menu snapshot and to the API.
+// The shape that goes out with the snapshot: plain periods per day, exactly what the API and
+// the public menu read. The Arabic day names stay in this app for the screen.
 function summarise(hours) {
   const week = {};
   for (const d of WEEK) {
-    week[d] = { ar: WEEK_AR[d], periods: periodsFor((hours && hours.week) || {}, d).map((p) => ({ from: p.from, to: p.to })) };
+    week[d] = periodsFor((hours && hours.week) || {}, d).map((p) => ({ from: fmt(p.from), to: fmt(p.to) }));
   }
   return { tz: (hours && hours.tz) || 'Africa/Cairo', week, closures: (hours && hours.closures) || [], closed_until: (hours && hours.closed_until) || null };
+}
+
+function fmt(minutes) {
+  const h = Math.floor(minutes / 60);
+  const m = minutes % 60;
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
 }
 
 // Validation for what the screen saves: refuse a time that is not a time, and a day that is
