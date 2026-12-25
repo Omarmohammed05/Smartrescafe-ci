@@ -1,0 +1,10 @@
+name = "smartrescafe-api"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Same D1 as the menu worker: the shop already pushes its menu snapshot there,
+# so the API reads one snapshot instead of keeping a second copy of the shop's data.
+[[d1_databases]]
+binding = "DB"
+database_name = "smartrescafe-menu"
+database_id = "a759a3e8-aab6-4dcd-b929-ab526cde6670"
