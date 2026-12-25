@@ -2,15 +2,19 @@
 //
 // A third-party site never reaches the shop directly. It calls this worker at a stable
 // address; the worker proves the caller holds a key, proves the request was not tampered
-// with or replayed, limits how fast it can be called, and answers reads from the menu
-// snapshot the shop already pushes. The shop's own database stays where it is.
+// with or replayed, limits how fast it can be called, and answers from the menu snapshot the
+// shop already pushes. Orders queue here and the shop's own app pulls them, prices them from
+// its own database and answers back; the partner hears about it through a signed webhook.
 //
-// Phase 1: keys, signatures, replay protection, rate limiting, and the read endpoints
-// (shop, menu, one item). Orders and webhooks come in phase 2.
+// Phase 1: keys, signatures, replay protection, rate limiting, reads.
+// Phase 2: orders, opening hours, idempotency, the shop's pull/ack, webhooks.
+
+import { openAt, nextOpen, describe } from './hours.mjs';
 
 const enc = new TextEncoder();
-const CLOCK_SKEW_S = 300;   // a request older than five minutes is refused
-const NONCE_TTL_S = 600;    // a nonce is remembered long enough to catch a replay
+const CLOCK_SKEW_S = 300;
+const NONCE_TTL_S = 600;
+const IDEM_TTL_H = 24;
 
 const json = (body, status = 200, extra = {}) => new Response(JSON.stringify(body, null, 2) + '\n', {
   status,
@@ -36,7 +40,6 @@ async function hmacHex(secret, message) {
   return hex(await crypto.subtle.sign('HMAC', key, enc.encode(message)));
 }
 
-// Constant-time compare, so a wrong signature cannot be guessed byte by byte.
 function sameHex(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let diff = 0;
@@ -44,8 +47,6 @@ function sameHex(a, b) {
   return diff === 0;
 }
 
-// The client secret is never stored in the clear: it is encrypted with a worker secret, so a
-// copy of the database on its own reveals nothing.
 async function decryptSecret(env, blob) {
   const raw = Uint8Array.from(atob(blob), (c) => c.charCodeAt(0));
   const iv = raw.slice(0, 12);
@@ -71,10 +72,27 @@ function menuBody(row) {
     currency: payload.currency || 'ج.م',
     categories: payload.categories || [],
     items: payload.items || [],
+    hours: payload.hours || null,
     pushed_at: row.pushed_at,
     stale: !(ageHours < 12),
     stale_hours: Math.max(0, Math.round(ageHours)),
   };
+}
+
+// The shop's side is proved the same way it already proves itself to the menu worker: the
+// push key it holds, checked against the hash stored with its snapshot.
+async function shopAuth(request, env) {
+  const key = request.headers.get('x-push-key') || '';
+  if (key.length < 16) return { fail: err(401, 'missing_push_key', 'x-push-key is required') };
+  const body = await request.clone().json().catch(() => ({}));
+  const shopToken = String(body.shop_token || '').slice(0, 60);
+  if (!shopToken) return { fail: err(400, 'missing_shop_token', 'shop_token is required') };
+  const snap = await snapshot(env, shopToken);
+  if (!snap) return { fail: err(404, 'shop_not_ready', 'The shop has not published its menu yet') };
+  if (snap.key_hash && snap.key_hash !== (await sha256Hex(key))) {
+    return { fail: err(403, 'bad_push_key', 'The push key does not match this shop') };
+  }
+  return { shopToken, body };
 }
 
 async function authenticate(request, env, url) {
@@ -104,7 +122,6 @@ async function authenticate(request, env, url) {
     return { fail: err(401, 'bad_signature', 'Signature does not match this request') };
   }
 
-  // A nonce may be used once; older ones are pruned on the way through.
   try {
     await env.DB.prepare('INSERT INTO api_nonces(key_id,nonce,ts) VALUES(?,?,?)').bind(keyId, nonce, tsNum).run();
   } catch {
@@ -112,7 +129,6 @@ async function authenticate(request, env, url) {
   }
   await env.DB.prepare('DELETE FROM api_nonces WHERE ts < ?').bind(Math.floor(Date.now() / 1000) - NONCE_TTL_S).run();
 
-  // Rate limit: one counter per key per minute.
   const minute = Math.floor(Date.now() / 60000);
   const rl = await env.DB.prepare(
     'INSERT INTO api_rate(key_id,minute,count) VALUES(?,?,1) ON CONFLICT(key_id,minute) DO UPDATE SET count=count+1 RETURNING count'
@@ -124,7 +140,7 @@ async function authenticate(request, env, url) {
   }
 
   const scopes = (() => { try { return JSON.parse(row.scopes || '[]'); } catch { return []; } })();
-  return { key: row, scopes };
+  return { key: row, scopes, secret };
 }
 
 function needs(scope, scopes) {
@@ -139,8 +155,53 @@ async function log(env, keyId, request, url, status, started) {
   } catch { /* logging must never break a request */ }
 }
 
+const newId = () => 'ord_' + hex(crypto.getRandomValues(new Uint8Array(8)));
+
+function orderView(row) {
+  let payload = {};
+  try { payload = JSON.parse(row.payload || '{}'); } catch { payload = {}; }
+  return {
+    id: row.id,
+    state: row.state,
+    order_number: row.order_number || null,
+    total: row.total === null || row.total === undefined ? null : row.total,
+    currency: row.currency || null,
+    progress: row.progress ? JSON.parse(row.progress) : null,
+    reason: row.reason || null,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+    lines: payload.lines || [],
+    customer: payload.customer || null,
+    fulfilment: payload.fulfilment || null,
+  };
+}
+
+async function fireWebhook(env, ctx, orderRow, event, secret) {
+  const hook = await env.DB.prepare('SELECT * FROM api_webhooks WHERE key_id=? AND active=1').bind(orderRow.key_id).first();
+  if (!hook || !hook.url) return;
+  const body = JSON.stringify({ event, order: orderView(orderRow), at: new Date().toISOString() });
+  const delays = [0, 2000, 8000];
+  for (let attempt = 0; attempt < delays.length; attempt += 1) {
+    if (delays[attempt]) await new Promise((r) => setTimeout(r, delays[attempt]));
+    const ts = String(Math.floor(Date.now() / 1000));
+    const sig = await hmacHex(secret, ts + '.' + body);
+    let status = 0;
+    try {
+      const res = await fetch(hook.url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-srcf-event': event, 'x-srcf-timestamp': ts, 'x-srcf-signature': sig },
+        body,
+      });
+      status = res.status;
+    } catch { status = 0; }
+    await env.DB.prepare('INSERT INTO api_webhook_deliveries(order_id,event,url,status,attempts,ok,at) VALUES(?,?,?,?,?,?,?)')
+      .bind(orderRow.id, event, hook.url, status, attempt + 1, status >= 200 && status < 300 ? 1 : 0, new Date().toISOString()).run();
+    if (status >= 200 && status < 300) return;
+  }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const started = Date.now();
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
@@ -150,26 +211,83 @@ export default {
     }
     if (!path.startsWith('/v1/')) return err(404, 'not_found', 'No such endpoint');
 
+    // ---- the shop's own side: it holds the push key, not an API key
+    if (path.startsWith('/v1/shop/') && path !== '/v1/shop') {
+      const shop = await shopAuth(request, env);
+      if (shop.fail) return shop.fail;
+      const action = path.slice('/v1/shop/'.length);
+
+      if (action === 'pull') {
+        const rows = await env.DB.prepare("SELECT * FROM api_orders WHERE shop_token=? AND state='pending' ORDER BY created_at LIMIT 20")
+          .bind(shop.shopToken).all();
+        return json({ orders: (rows.results || []).map(orderView) });
+      }
+
+      if (action === 'ack') {
+        const id = String(shop.body.id || '');
+        const row = await env.DB.prepare('SELECT * FROM api_orders WHERE id=? AND shop_token=?').bind(id, shop.shopToken).first();
+        if (!row) return err(404, 'order_not_found', 'No such order for this shop');
+        const accepted = shop.body.accepted !== false;
+        const state = accepted ? 'accepted' : 'rejected';
+        const now = new Date().toISOString();
+        await env.DB.prepare('UPDATE api_orders SET state=?, order_number=?, total=?, currency=?, reason=?, updated_at=? WHERE id=?')
+          .bind(state, String(shop.body.order_number || ''), shop.body.total === undefined ? null : Number(shop.body.total),
+            String(shop.body.currency || ''), accepted ? null : String(shop.body.reason || 'refused by the shop'), now, id).run();
+        const fresh = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(id).first();
+        const key = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=?').bind(row.key_id).first();
+        if (key) {
+          const secret = await decryptSecret(env, key.secret_enc).catch(() => null);
+          if (secret) ctx.waitUntil(fireWebhook(env, ctx, fresh, accepted ? 'order.accepted' : 'order.rejected', secret));
+        }
+        return json({ ok: true, order: orderView(fresh) });
+      }
+
+      if (action === 'status') {
+        const id = String(shop.body.id || '');
+        const row = await env.DB.prepare('SELECT * FROM api_orders WHERE id=? AND shop_token=?').bind(id, shop.shopToken).first();
+        if (!row) return err(404, 'order_not_found', 'No such order for this shop');
+        const now = new Date().toISOString();
+        await env.DB.prepare('UPDATE api_orders SET state=?, progress=?, updated_at=? WHERE id=?')
+          .bind(String(shop.body.state || row.state), JSON.stringify(shop.body.progress || {}), now, id).run();
+        const fresh = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(id).first();
+        const key = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=?').bind(row.key_id).first();
+        if (key) {
+          const secret = await decryptSecret(env, key.secret_enc).catch(() => null);
+          if (secret) ctx.waitUntil(fireWebhook(env, ctx, fresh, 'order.status_changed', secret));
+        }
+        return json({ ok: true, order: orderView(fresh) });
+      }
+
+      return err(404, 'not_found', 'No such endpoint');
+    }
+
+    // ---- the partner's side
     const auth = await authenticate(request, env, url);
     if (auth.fail) return auth.fail;
-    const { key, scopes } = auth;
+    const { key, scopes, secret } = auth;
 
     try {
-      if (path === '/v1/shop') {
+      if (path === '/v1/shop' || path === '/v1/menu') {
         const bad = needs('read.menu', scopes); if (bad) return bad;
         const row = await snapshot(env, key.shop_token);
         if (!row) return err(404, 'shop_not_ready', 'The shop has not published its menu yet');
         const m = menuBody(row);
-        const out = json({ shop: m.shop, currency: m.currency, categories: m.categories.length, items: m.items.length, pushed_at: m.pushed_at, stale: m.stale });
-        await log(env, key.key_id, request, url, out.status, started);
-        return out;
-      }
-
-      if (path === '/v1/menu') {
-        const bad = needs('read.menu', scopes); if (bad) return bad;
-        const row = await snapshot(env, key.shop_token);
-        if (!row) return err(404, 'shop_not_ready', 'The shop has not published its menu yet');
-        const out = json(menuBody(row));
+        const state = m.hours ? openAt(m.hours, Date.now()) : { open: true };
+        const next = state.open ? null : nextOpen(m.hours || { week: {} }, Date.now());
+        if (path === '/v1/shop') {
+          const out = json({
+            shop: m.shop, currency: m.currency,
+            categories: m.categories.length, items: m.items.length,
+            open: state.open,
+            closed_reason: state.open ? null : (state.reason || 'closed'),
+            next_open_at: next,
+            hours: describe(m.hours || {}),
+            pushed_at: m.pushed_at, stale: m.stale,
+          });
+          await log(env, key.key_id, request, url, out.status, started);
+          return out;
+        }
+        const out = json({ ...m, open: state.open, closed_reason: state.open ? null : (state.reason || 'closed'), next_open_at: next });
         await log(env, key.key_id, request, url, out.status, started);
         return out;
       }
@@ -183,9 +301,113 @@ export default {
         const id = decodeURIComponent(itemMatch[1]);
         const item = m.items.find((i) => String(i.id) === id);
         if (!item) return err(404, 'item_not_found', 'No item with this id on the current menu');
-        const out = json({ ...item, currency: m.currency, pushed_at: m.pushed_at, stale: m.stale });
+        const state = m.hours ? openAt(m.hours, Date.now()) : { open: true };
+        const out = json({ ...item, currency: m.currency, open: state.open, pushed_at: m.pushed_at, stale: m.stale });
         await log(env, key.key_id, request, url, out.status, started);
         return out;
+      }
+
+      // ---- create an order
+      if (path === '/v1/orders' && request.method === 'POST') {
+        const bad = needs('write.orders', scopes); if (bad) return bad;
+        const rawBody = await request.text();
+        let body;
+        try { body = JSON.parse(rawBody); } catch { return err(400, 'bad_json', 'The body is not valid JSON'); }
+
+        // The same order sent twice is answered with the first one, never made twice.
+        const idem = String(request.headers.get('idempotency-key') || body.client_ref || '').slice(0, 120);
+        if (idem) {
+          const seen = await env.DB.prepare('SELECT * FROM api_idempotency WHERE key_id=? AND idem_key=?').bind(key.key_id, idem).first();
+          if (seen) {
+            const ageH = (Date.now() - Date.parse(seen.created_at)) / 3600000;
+            if (ageH < IDEM_TTL_H) return json({ ...JSON.parse(seen.body), duplicate: true }, seen.status);
+          }
+        }
+
+        const items = Array.isArray(body.items) ? body.items : [];
+        if (!items.length) return err(422, 'empty_order', 'At least one item is required');
+
+        const row = await snapshot(env, key.shop_token);
+        if (!row) return err(404, 'shop_not_ready', 'The shop has not published its menu yet');
+        const m = menuBody(row);
+
+        // Opening hours are judged here, before anything is queued.
+        if (m.hours) {
+          const state = openAt(m.hours, Date.now());
+          if (!state.open) {
+            return err(409, 'shop_closed', 'The shop is closed right now', {
+              reason: state.reason || 'closed',
+              next_open_at: nextOpen(m.hours, Date.now()),
+            });
+          }
+        }
+
+        const lines = [];
+        for (const raw of items) {
+          const id = String(raw.item_id === undefined ? raw.id : raw.item_id);
+          const qty = Number(raw.qty === undefined ? raw.quantity : raw.qty);
+          if (!Number.isFinite(qty) || qty <= 0 || qty > 99) {
+            return err(422, 'bad_quantity', 'Quantity must be between 1 and 99', { item_id: id });
+          }
+          const item = m.items.find((i) => String(i.id) === id);
+          if (!item) return err(422, 'item_unavailable', 'This item is not on the current menu', { item_id: id });
+          lines.push({
+            item_id: item.id, name: item.name, qty,
+            unit_price: item.price,          // the shop's price at the moment of ordering
+            notes: String(raw.notes || '').slice(0, 200),
+          });
+        }
+
+        const customer = {
+          name: String((body.customer && body.customer.name) || '').slice(0, 80),
+          phone: String((body.customer && body.customer.phone) || '').slice(0, 30),
+        };
+        const fulfilment = {
+          type: String((body.fulfilment && body.fulfilment.type) || 'pickup'),
+          address: String((body.fulfilment && body.fulfilment.address) || '').slice(0, 200),
+        };
+        if (!customer.name || !customer.phone) return err(422, 'customer_required', 'customer.name and customer.phone are required');
+        if (fulfilment.type === 'delivery' && !fulfilment.address) return err(422, 'address_required', 'A delivery order needs an address');
+
+        const id = newId();
+        const now = new Date().toISOString();
+        const payload = JSON.stringify({ lines, customer, fulfilment, client_ref: body.client_ref || null });
+        await env.DB.prepare('INSERT INTO api_orders(id,key_id,shop_token,payload,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)')
+          .bind(id, key.key_id, key.shop_token, payload, 'pending', now, now).run();
+
+        const response = {
+          id, state: 'pending',
+          note: 'The shop prices every line from its own system and confirms through the webhook.',
+          lines: lines.map((l) => ({ item_id: l.item_id, name: l.name, qty: l.qty })),
+          created_at: now,
+        };
+        if (idem) {
+          await env.DB.prepare('INSERT OR REPLACE INTO api_idempotency(key_id,idem_key,method,path,status,body,created_at) VALUES(?,?,?,?,?,?,?)')
+            .bind(key.key_id, idem, request.method, path, 202, JSON.stringify(response), now).run();
+        }
+        await log(env, key.key_id, request, url, 202, started);
+        return json(response, 202);
+      }
+
+      // ---- read or cancel one order
+      const orderMatch = path.match(/^\/v1\/orders\/([^/]+)(\/cancel)?$/);
+      if (orderMatch) {
+        const id = decodeURIComponent(orderMatch[1]);
+        const row = await env.DB.prepare('SELECT * FROM api_orders WHERE id=? AND key_id=?').bind(id, key.key_id).first();
+        if (!row) return err(404, 'order_not_found', 'No such order for this key');
+
+        if (orderMatch[2]) {
+          const bad = needs('write.orders', scopes); if (bad) return bad;
+          if (row.state !== 'pending') return err(409, 'cannot_cancel', 'The shop already answered this order', { state: row.state });
+          const now = new Date().toISOString();
+          await env.DB.prepare("UPDATE api_orders SET state='cancelled', updated_at=? WHERE id=?").bind(now, id).run();
+          const fresh = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(id).first();
+          ctx.waitUntil(fireWebhook(env, ctx, fresh, 'order.cancelled', secret));
+          return json(orderView(fresh));
+        }
+
+        const bad = needs('read.orders', scopes); if (bad) return bad;
+        return json(orderView(row));
       }
 
       return err(404, 'not_found', 'No such endpoint');

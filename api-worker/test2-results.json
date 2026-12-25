@@ -1,0 +1,476 @@
+{
+  "at": "2026-12-25T08:42:52.682Z",
+  "base": "http://127.0.0.1:8787",
+  "results": [
+    {
+      "name": "order accepted while the shop is open",
+      "expect": 202,
+      "got": 202,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "id": "ord_a651575b69ae1f21",
+        "state": "pending",
+        "note": "The shop prices every line from its own system and confirms through the webhook.",
+        "lines": [
+          {
+            "item_id": 101,
+            "name": "برجر لحم",
+            "qty": 2
+          },
+          {
+            "item_id": 202,
+            "name": "عصير مانجو",
+            "qty": 1
+          }
+        ],
+        "created_at": "2026-12-25T08:42:51.097Z"
+      }
+    },
+    {
+      "name": "same idempotency key, second send",
+      "expect": 202,
+      "got": 202,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "id": "ord_a651575b69ae1f21",
+        "state": "pending",
+        "note": "The shop prices every line from its own system and confirms through the webhook.",
+        "lines": [
+          {
+            "item_id": 101,
+            "name": "برجر لحم",
+            "qty": 2
+          },
+          {
+            "item_id": 202,
+            "name": "عصير مانجو",
+            "qty": 1
+          }
+        ],
+        "created_at": "2026-12-25T08:42:51.097Z",
+        "duplicate": true
+      }
+    },
+    {
+      "name": "no second order was created",
+      "expect": 1,
+      "got": 1,
+      "code": "same_id",
+      "ok": true
+    },
+    {
+      "name": "shop pulls its waiting orders",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "orders": [
+          {
+            "id": "ord_a651575b69ae1f21",
+            "state": "pending",
+            "order_number": null,
+            "total": null,
+            "currency": null,
+            "progress": null,
+            "reason": null,
+            "created_at": "2026-12-25T08:42:51.097Z",
+            "updated_at": "2026-12-25T08:42:51.097Z",
+            "lines": [
+              {
+                "item_id": 101,
+                "name": "برجر لحم",
+                "qty": 2,
+                "unit_price": 85,
+                "notes": "بدون مخلل"
+              },
+              {
+                "item_id": 202,
+                "name": "عصير مانجو",
+                "qty": 1,
+                "unit_price": 35,
+                "notes": ""
+              }
+            ],
+            "customer": {
+              "name": "أحمد",
+              "phone": "01000000000"
+            },
+            "fulfilment": {
+              "type": "delivery",
+              "address": "شارع الجيش، دمياط"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "the order is in the pull",
+      "expect": 1,
+      "got": 1,
+      "code": "",
+      "ok": true
+    },
+    {
+      "name": "shop accepts with its own number and total",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "ok": true,
+        "order": {
+          "id": "ord_a651575b69ae1f21",
+          "state": "accepted",
+          "order_number": "1042",
+          "total": 190,
+          "currency": "ج.م",
+          "progress": null,
+          "reason": null,
+          "created_at": "2026-12-25T08:42:51.097Z",
+          "updated_at": "2026-12-25T08:42:51.150Z",
+          "lines": [
+            {
+              "item_id": 101,
+              "name": "برجر لحم",
+              "qty": 2,
+              "unit_price": 85,
+              "notes": "بدون مخلل"
+            },
+            {
+              "item_id": 202,
+              "name": "عصير مانجو",
+              "qty": 1,
+              "unit_price": 35,
+              "notes": ""
+            }
+          ],
+          "customer": {
+            "name": "أحمد",
+            "phone": "01000000000"
+          },
+          "fulfilment": {
+            "type": "delivery",
+            "address": "شارع الجيش، دمياط"
+          }
+        }
+      }
+    },
+    {
+      "name": "webhook order.accepted arrived",
+      "expect": 1,
+      "got": 1,
+      "code": "order.accepted",
+      "ok": true
+    },
+    {
+      "name": "webhook signature verifies",
+      "expect": 1,
+      "got": 1,
+      "code": "verified",
+      "ok": true
+    },
+    {
+      "name": "partner reads the order",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "id": "ord_a651575b69ae1f21",
+        "state": "accepted",
+        "order_number": "1042",
+        "total": 190,
+        "currency": "ج.م",
+        "progress": null,
+        "reason": null,
+        "created_at": "2026-12-25T08:42:51.097Z",
+        "updated_at": "2026-12-25T08:42:51.150Z",
+        "lines": [
+          {
+            "item_id": 101,
+            "name": "برجر لحم",
+            "qty": 2,
+            "unit_price": 85,
+            "notes": "بدون مخلل"
+          },
+          {
+            "item_id": 202,
+            "name": "عصير مانجو",
+            "qty": 1,
+            "unit_price": 35,
+            "notes": ""
+          }
+        ],
+        "customer": {
+          "name": "أحمد",
+          "phone": "01000000000"
+        },
+        "fulfilment": {
+          "type": "delivery",
+          "address": "شارع الجيش، دمياط"
+        }
+      }
+    },
+    {
+      "name": "order shows accepted, number and total",
+      "expect": 1,
+      "got": 1,
+      "code": "accepted/1042/190",
+      "ok": true
+    },
+    {
+      "name": "shop sends a kitchen update",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "ok": true,
+        "order": {
+          "id": "ord_a651575b69ae1f21",
+          "state": "accepted",
+          "order_number": "1042",
+          "total": 190,
+          "currency": "ج.م",
+          "progress": {
+            "stage": "kitchen",
+            "at": "2026-12-25T08:42:51.887Z"
+          },
+          "reason": null,
+          "created_at": "2026-12-25T08:42:51.097Z",
+          "updated_at": "2026-12-25T08:42:51.893Z",
+          "lines": [
+            {
+              "item_id": 101,
+              "name": "برجر لحم",
+              "qty": 2,
+              "unit_price": 85,
+              "notes": "بدون مخلل"
+            },
+            {
+              "item_id": 202,
+              "name": "عصير مانجو",
+              "qty": 1,
+              "unit_price": 35,
+              "notes": ""
+            }
+          ],
+          "customer": {
+            "name": "أحمد",
+            "phone": "01000000000"
+          },
+          "fulfilment": {
+            "type": "delivery",
+            "address": "شارع الجيش، دمياط"
+          }
+        }
+      }
+    },
+    {
+      "name": "webhook order.status_changed arrived",
+      "expect": 1,
+      "got": 1,
+      "code": "order.status_changed",
+      "ok": true
+    },
+    {
+      "name": "cancel after the shop accepted",
+      "expect": 409,
+      "got": 409,
+      "code": "cannot_cancel",
+      "ok": true,
+      "parsed": {
+        "error": {
+          "code": "cannot_cancel",
+          "message": "The shop already answered this order",
+          "state": "accepted"
+        }
+      }
+    },
+    {
+      "name": "order with an unknown item",
+      "expect": 422,
+      "got": 422,
+      "code": "item_unavailable",
+      "ok": true,
+      "parsed": {
+        "error": {
+          "code": "item_unavailable",
+          "message": "This item is not on the current menu",
+          "item_id": "999"
+        }
+      }
+    },
+    {
+      "name": "order while the shop is closed",
+      "expect": 409,
+      "got": 409,
+      "code": "shop_closed",
+      "ok": true,
+      "parsed": {
+        "error": {
+          "code": "shop_closed",
+          "message": "The shop is closed right now",
+          "reason": "temporarily_closed",
+          "next_open_at": "2026-12-25T11:42:52.652Z"
+        }
+      }
+    },
+    {
+      "name": "closed reply carries next_open_at",
+      "expect": 1,
+      "got": 1,
+      "code": "2026-12-25T11:42:52.652Z",
+      "ok": true
+    },
+    {
+      "name": "shop status says closed",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "shop": "مطعم النيل",
+        "currency": "ج.م",
+        "categories": 2,
+        "items": 5,
+        "open": false,
+        "closed_reason": "temporarily_closed",
+        "next_open_at": "2026-12-25T11:42:52.666Z",
+        "hours": {
+          "tz": "Africa/Cairo",
+          "week": {
+            "sun": {
+              "ar": "الأحد",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "mon": {
+              "ar": "الاتنين",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "tue": {
+              "ar": "الثلاثاء",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "wed": {
+              "ar": "الأربعاء",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "thu": {
+              "ar": "الخميس",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "fri": {
+              "ar": "الجمعة",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            },
+            "sat": {
+              "ar": "السبت",
+              "periods": [
+                {
+                  "from": 720,
+                  "to": 960
+                },
+                {
+                  "from": 1140,
+                  "to": 1439
+                }
+              ]
+            }
+          },
+          "closures": [],
+          "closed_until": "2026-12-25T11:42:45.652Z"
+        },
+        "pushed_at": "2026-12-25T08:42:45.652Z",
+        "stale": false
+      }
+    },
+    {
+      "name": "shop status: open=false + next_open_at",
+      "expect": 1,
+      "got": 1,
+      "code": "closed",
+      "ok": true
+    },
+    {
+      "name": "pull with a wrong push key",
+      "expect": 403,
+      "got": 403,
+      "code": "bad_push_key",
+      "ok": true,
+      "parsed": {
+        "error": {
+          "code": "bad_push_key",
+          "message": "The push key does not match this shop"
+        }
+      }
+    }
+  ],
+  "webhooks": [
+    {
+      "event": "order.accepted",
+      "ts": "1798188171"
+    },
+    {
+      "event": "order.status_changed",
+      "ts": "1798188171"
+    }
+  ]
+}
