@@ -1530,6 +1530,7 @@ let confirmSeen = new Set();
 const HOURS_DAYS = [['sat', 'السبت'], ['sun', 'الأحد'], ['mon', 'الاتنين'], ['tue', 'الثلاثاء'], ['wed', 'الأربعاء'], ['thu', 'الخميس'], ['fri', 'الجمعة']];
 // Developer keys: the shop gives a partner a key and a secret, and can cut it off at any time.
 // The secret is shown once, right after it is made - the worker keeps only an encrypted copy.
+const DEFAULT_API_BASE = 'https://smartrescafe-api.gym-software.workers.dev';
 async function screenDeveloper() {
   const data = await api('/developer/keys');
   const keys = data.keys || [];
@@ -1558,10 +1559,16 @@ async function screenDeveloper() {
 
   const html = `<div class="strip">
       <span class="stat">مفاتيح شغالة <b>${keys.filter((k) => k.status === 'active').length}</b></span>
-      <span class="stat">العنوان <bdi dir="ltr" style="font-size:12px">${esc(data.base || 'مش متظبط')}</bdi></span>
-      ${data.ok ? '' : `<span class="stat" style="background:#D8232B;color:#fff">${esc(data.error || 'مشكلة')}</span>`}
       <div class="spacer"></div>
       <button class="btn amber" data-act="refresh">تحديث</button>
+    </div>
+    <div class="panel" style="padding:10px 16px;margin-bottom:12px">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <b style="white-space:nowrap">عنوان الخدمة</b>
+        <input id="dev-base" dir="ltr" value="${esc(data.base || DEFAULT_API_BASE)}" style="padding:6px;flex:1;min-width:260px">
+        <button class="btn green" data-act="save-base">حفظ</button>
+        <span style="font-size:12px;color:${data.ok ? '#0F5C3A' : '#D8232B'}" title="${esc(data.error || '')}">${data.ok ? 'متوصل' : 'مش متوصل'}</span>
+      </div>
     </div>
     ${secretCard}
     <div class="panel" style="padding:12px 16px;margin-bottom:12px">
@@ -1584,6 +1591,12 @@ async function screenDeveloper() {
   mountShell(html, '#/developer');
 
   document.querySelector('[data-act="refresh"]').onclick = () => screenDeveloper();
+  document.querySelector('[data-act="save-base"]').onclick = async () => {
+    const api_base = document.getElementById('dev-base').value.trim();
+    if (!/^https?:\/\//.test(api_base)) return toast('العنوان لازم يبدأ بـ https://', true);
+    const r = await api('/developer/address', { method: 'POST', body: { api_base } });
+    if (r.ok) { toast('العنوان اتظبط'); screenDeveloper(); } else toast(r.error || 'مش عارف أحفظ', true);
+  };
   const dismiss = document.querySelector('[data-act="dismiss"]');
   if (dismiss) dismiss.onclick = () => { S.devSecret = null; screenDeveloper(); };
   const copy = document.querySelector('[data-act="copy"]');

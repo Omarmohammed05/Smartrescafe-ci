@@ -454,6 +454,12 @@ function createServer(opts = {}) {
       return json(res, 200, require('../core/online').menuState(db));
     }
 
+    // ---- who is calling: the same session the rest of the API uses. These routes sit in front
+    // of the main /api block, so they resolve the session themselves instead of leaning on it.
+    const actorToken = req.headers['x-token'] || (cookies(req).srcf_session || '');
+    const actorSession = actorToken ? db.prepare('SELECT user_id FROM sessions WHERE token=?').get(actorToken) : null;
+    const actorId = actorSession ? actorSession.user_id : null;
+
     // ---- online orders waiting for a phone call before anything is cooked
     if (p === '/api/online/confirmations' && req.method === 'GET') {
       const online = require('../core/online');
@@ -471,7 +477,7 @@ function createServer(opts = {}) {
       const orderId = Number(confirmMatch[1]);
       const r = await require('../core/online').decideApiOrder(db, orderId, true);
       if (!r.ok) return json(res, 409, { error: r.error });
-      audit(db, user.id, 'online_confirm', 'order', orderId, { number: r.number });
+      audit(db, actorId, 'online_confirm', 'order', orderId, { number: r.number });
       return json(res, 200, r);
     }
     const rejectMatch = p.match(/^\/api\/online\/confirmations\/(\d+)\/reject$/);
@@ -480,7 +486,7 @@ function createServer(opts = {}) {
       const b = await readBody(req);
       const r = await require('../core/online').decideApiOrder(db, orderId, false, String(b.reason || '').slice(0, 120));
       if (!r.ok) return json(res, 409, { error: r.error });
-      audit(db, user.id, 'online_reject', 'order', orderId, { number: r.number, reason: b.reason || null });
+      audit(db, actorId, 'online_reject', 'order', orderId, { number: r.number, reason: b.reason || null });
       return json(res, 200, r);
     }
     // ---- opening hours: the shop's week, its holidays and a temporary close
@@ -493,27 +499,27 @@ function createServer(opts = {}) {
       const b = await readBody(req);
       const r = await require('../core/online').devKeyAction(db, '', { name: b.name, scopes: b.scopes, rate_per_min: b.rate_per_min });
       if (!r.ok) return json(res, 400, { error: r.error });
-      audit(db, user.id, 'developer_key_created', 'api_key', r.key ? r.key.key_id : null, { name: b.name });
+      audit(db, actorId, 'developer_key_created', 'api_key', r.key ? r.key.key_id : null, { name: b.name });
       return json(res, 201, r);
     }
     if (p === '/api/developer/keys/revoke' && req.method === 'POST') {
       const b = await readBody(req);
       const r = await require('../core/online').devKeyAction(db, '/revoke', { key_id: b.key_id });
       if (!r.ok) return json(res, 400, { error: r.error });
-      audit(db, user.id, 'developer_key_revoked', 'api_key', b.key_id, {});
+      audit(db, actorId, 'developer_key_revoked', 'api_key', b.key_id, {});
       return json(res, 200, r);
     }
     if (p === '/api/developer/keys/rotate' && req.method === 'POST') {
       const b = await readBody(req);
       const r = await require('../core/online').devKeyAction(db, '/rotate', { key_id: b.key_id });
       if (!r.ok) return json(res, 400, { error: r.error });
-      audit(db, user.id, 'developer_key_rotated', 'api_key', b.key_id, {});
+      audit(db, actorId, 'developer_key_rotated', 'api_key', b.key_id, {});
       return json(res, 200, r);
     }
     if (p === '/api/developer/address' && req.method === 'POST') {
       const b = await readBody(req);
       setSetting(db, 'api_base', String(b.api_base || '').trim().replace(/\/+$/, ''));
-      audit(db, user.id, 'developer_address', 'setting', null, { api_base: String(b.api_base || '') });
+      audit(db, actorId, 'developer_address', 'setting', null, { api_base: String(b.api_base || '') });
       return json(res, 200, { ok: true, api_base: getSetting(db, 'api_base', '') });
     }
     if (p === '/api/online/refused' && req.method === 'GET') {
@@ -530,7 +536,7 @@ function createServer(opts = {}) {
         const hours = require('../core/hours');
         const cleaned = hours.clean(b);
         hours.setHours(db, cleaned);
-        audit(db, user.id, 'hours_saved', 'setting', null, { days: Object.keys(cleaned.week).length });
+        audit(db, actorId, 'hours_saved', 'setting', null, { days: Object.keys(cleaned.week).length });
         require('../core/online').schedulePush(db);
         return json(res, 200, hours.state(db));
       } catch (e) {
@@ -545,7 +551,7 @@ function createServer(opts = {}) {
       const current = hours.getHours(db) || { tz: 'Africa/Cairo', week: {}, closures: [] };
       current.closed_until = minutes ? new Date(Date.now() + minutes * 60000).toISOString() : null;
       hours.setHours(db, current);
-      audit(db, user.id, 'hours_closed_until', 'setting', null, { minutes });
+      audit(db, actorId, 'hours_closed_until', 'setting', null, { minutes });
       require('../core/online').schedulePush(db);
       return json(res, 200, hours.state(db));
     }
@@ -554,7 +560,7 @@ function createServer(opts = {}) {
       const minutes = Number(b.minutes);
       if (!Number.isFinite(minutes) || minutes < 1 || minutes > 240) return json(res, 400, { error: 'المدة لازم تكون من دقيقة لـ٢٤٠' });
       setSetting(db, 'online_confirm_minutes', Math.round(minutes));
-      audit(db, user.id, 'online_confirm_minutes', 'setting', null, { minutes: Math.round(minutes) });
+      audit(db, actorId, 'online_confirm_minutes', 'setting', null, { minutes: Math.round(minutes) });
       return json(res, 200, { ok: true, minutes: Math.round(minutes) });
     }
     // ---- devices of one branch, over the internet through the branch hub
