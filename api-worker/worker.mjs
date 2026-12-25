@@ -241,7 +241,7 @@ async function fireWebhook(env, ctx, orderRow, event, secret) {
   }
 }
 
-export default {
+const core = {
   async fetch(request, env, ctx) {
     const started = Date.now();
     const url = new URL(request.url);
@@ -502,5 +502,24 @@ export default {
     } catch (e) {
       return err(500, 'server_error', String((e && e.message) || e));
     }
+  },
+};
+
+// Browsers call this API from a partner's page (the docs sandbox does it live), so every
+// response carries CORS. Safe to open: requests are signed with the key secret, no cookies.
+const CORS = {
+  'access-control-allow-origin': '*',
+  'access-control-allow-methods': 'GET, POST, OPTIONS',
+  'access-control-allow-headers': 'content-type, x-srcf-key, x-srcf-timestamp, x-srcf-nonce, x-srcf-signature, idempotency-key',
+  'access-control-max-age': '600',
+};
+
+export default {
+  async fetch(request, env, ctx) {
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    const res = await core.fetch(request, env, ctx);
+    const out = new Response(res.body, res);
+    for (const [k, v] of Object.entries(CORS)) out.headers.set(k, v);
+    return out;
   },
 };

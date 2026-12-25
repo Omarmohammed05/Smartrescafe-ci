@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smart ResCafe — API للمطورين</title>
+<link rel="stylesheet" href="../fonts/cairo.css">
+<link rel="stylesheet" href="../fonts/almarai.css">
+<style>
+  :root{--bg:#f7faf7;--ink:#0e2017;--dim:#5f7066;--line:#e3ebe4;--deep:#0f5c3a;--green:#1c7a4f;--mint:#eff7f1;--code:#0f1a14;--w:1080px}
+  *{box-sizing:border-box}
+  html,body{margin:0;background:var(--bg);color:var(--ink);font-family:Almarai,system-ui,sans-serif;line-height:1.8}
+  a{color:var(--deep)}
+  .wrap{max-width:var(--w);margin:0 auto;padding:0 22px}
+  header{padding:26px 0 8px;border-bottom:1px solid var(--line)}
+  .brand{display:flex;align-items:center;gap:10px;font-family:Cairo,sans-serif;font-weight:800;font-size:19px;color:var(--deep)}
+  .brand img{width:30px;height:30px;border-radius:9px}
+  h1{font-family:Cairo,sans-serif;font-size:clamp(26px,4vw,40px);margin:26px 0 6px}
+  .lead{color:var(--dim);font-size:16px;max-width:720px}
+  .pill{display:inline-block;background:var(--mint);border:1px solid #d9e9df;color:var(--deep);border-radius:999px;padding:6px 14px;font-size:13px;margin-top:10px}
+  h2{font-family:Cairo,sans-serif;font-size:22px;margin:34px 0 10px}
+  h3{font-family:Cairo,sans-serif;font-size:16px;margin:20px 0 6px}
+  p,li{font-size:15px;color:#26382e}
+  code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px;background:#eef4ef;padding:2px 6px;border-radius:6px;direction:ltr;display:inline-block}
+  pre{background:var(--code);color:#e7f3ea;padding:14px 16px;border-radius:12px;overflow:auto;direction:ltr;text-align:left;font-size:12.5px;line-height:1.6}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid var(--line);border-radius:12px;overflow:hidden;font-size:14px;margin-top:8px}
+  th,td{padding:9px 12px;border-bottom:1px solid #eef4ef;text-align:right}
+  th{background:#f3f8f4;font-size:12px;color:#3a4d42}
+  tr:last-child td{border-bottom:none}
+  .tw{overflow-x:auto;border:1px solid var(--line);border-radius:12px;background:#fff;margin-top:8px}
+  .tw table{border:none;border-radius:0;margin:0;min-width:560px}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+  .note{background:var(--mint);border:1px solid #d9e9df;border-radius:12px;padding:12px 14px;font-size:14px}
+  .try{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  label{display:block;font-size:12.5px;color:var(--dim);line-height:22px;height:22px;margin-bottom:4px;overflow:hidden}
+  input,select,textarea{display:block;font-family:inherit;font-size:13px;padding:8px;border:1px solid var(--line);border-radius:8px;width:100%;background:#fff;color:var(--ink)}
+  .events{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px;direction:ltr;text-align:left;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.9;color:#26443a}
+  button{font-family:inherit;font-size:14px;font-weight:700;background:var(--deep);color:#fff;border:none;border-radius:10px;padding:10px 18px;cursor:pointer}
+  .out{background:var(--code);color:#d6f0dd;border-radius:12px;padding:12px;font-family:ui-monospace,monospace;font-size:12px;direction:ltr;text-align:left;min-height:90px;max-height:300px;white-space:pre-wrap;overflow:auto}
+  footer{margin:40px 0 30px;color:#7b8b81;font-size:12.5px;border-top:1px solid var(--line);padding-top:14px}
+  @media(max-width:820px){.grid,.try{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><div class="wrap"><div class="brand"><img src="../img/icon.png" alt=""> Smart ResCafe</div></div></header>
+<main class="wrap">
+  <h1>API للمطورين</h1>
+  <p class="lead">اربط موقعك بنظام Smart ResCafe: اقرأ المنيو والأسعار من النظام نفسه، وابعت أوردرات، واعرف حالة كل أوردر لحظة بلحظة. المطعم هو اللي بيسعّر وبيأكد.</p>
+  <div class="pill">جزء من ترخيص البرنامج — مش إضافة مدفوعة</div>
+
+  <h2>إزاي بيشتغل</h2>
+  <div class="grid">
+    <div class="card">
+      <h3>١. مفتاح من داخل البرنامج</h3>
+      <p>من شاشة «مفاتيح المطورين» جوه النظام تعمل مفتاح: اسم، صلاحيات (قراءة المنيو / إرسال طلبات / قراءة الطلبات)، وحد أقصى للطلبات في الدقيقة. السر بيظهر مرة واحدة بس.</p>
+    </div>
+    <div class="card">
+      <h3>٢. كل طلب موقّع</h3>
+      <p>الشريك بيوقّع كل طلب بالسر من <b>سيرفر موقعه</b> — مش من جوه صفحة الويب، عشان السر ميبقاش في المتصفح. التوقيع HMAC-SHA256 على المسار والوقت والـ nonce وهاش الجسم.</p>
+    </div>
+    <div class="card">
+      <h3>٣. النظام هو اللي بيسعّر</h3>
+      <p>الموقع بيبعت أرقام الأصناف والكميات بس. البرنامج بيسعّر كل سطر من منيوه، بيرفض أي صنف مش موجود، وبيحسب الإجمالي.</p>
+    </div>
+    <div class="card">
+      <h3>٤. المطعم بيرن ويأكد</h3>
+      <p>الطلب بيوصل «مستني تأكيد». المطعم بيتصل بالعميل ويأكد أو يرفض، وبعد كده بيجيلك webhook بالحالة النهائية. لو محدش رد في المدة المحددة، الطلب بيترفض لوحده.</p>
+    </div>
+  </div>
+
+  <h2>التوقيع</h2>
+  <p>اجمع السطور دي بالترتيب، ووقّعها HMAC-SHA256 بالسر، وحط الناتج في <code>X-SRCF-Signature</code>:</p>
+  <pre>METHOD + "\n" + path + "\n" + timestamp + "\n" + nonce + "\n" + SHA256(body)</pre>
+  <p>وابعت معاها: <code>X-SRCF-Key</code> و<code>X-SRCF-Timestamp</code> (ثواني Unix) و<code>X-SRCF-Nonce</code> (عشوائي، يتستخدم مرة واحدة). الفرق بين ساعتك وساعة السيرفر لازم يبقى أقل من ٥ دقايق.</p>
+  <pre>// Node.js
+const crypto = require('node:crypto');
+const body = JSON.stringify(payload);
+const ts = String(Math.floor(Date.now() / 1000));
+const nonce = crypto.randomBytes(12).toString('hex');
+const hash = crypto.createHash('sha256').update(body).digest('hex');
+const base = ['POST', '/v1/orders', ts, nonce, hash].join('\n');
+const sig = crypto.createHmac('sha256', SECRET).update(base).digest('hex');
+
+await fetch(BASE + '/v1/orders', {
+  method: 'POST',
+  headers: {
+    'content-type': 'application/json',
+    'x-srcf-key': KEY_ID, 'x-srcf-timestamp': ts,
+    'x-srcf-nonce': nonce, 'x-srcf-signature': sig,
+    'idempotency-key': 'order-1042',
+  },
+  body,
+});</pre>
+
+  <h2>المسارات</h2>
+  <div class="tw"><table>
+    <thead><tr><th>المسار</th><th>الصلاحية</th><th>بيعمل إيه</th></tr></thead>
+    <tbody>
+      <tr><td><code>GET /v1/health</code></td><td>—</td><td>هل الخدمة شغالة</td></tr>
+      <tr><td><code>GET /v1/shop</code></td><td>read.menu</td><td>اسم المحل، العملة، مفتوح ولا مقفول، مواعيد الأسبوع</td></tr>
+      <tr><td><code>GET /v1/menu</code></td><td>read.menu</td><td>المنيو بالأسعار وحالة الفتح</td></tr>
+      <tr><td><code>GET /v1/items/:id</code></td><td>read.menu</td><td>صنف واحد</td></tr>
+      <tr><td><code>POST /v1/orders</code></td><td>write.orders</td><td>إرسال أوردر — بيرجع <code>202</code> و<code>pending_confirmation</code></td></tr>
+      <tr><td><code>GET /v1/orders/:id</code></td><td>read.orders</td><td>حالة الأوردر</td></tr>
+      <tr><td><code>POST /v1/orders/:id/cancel</code></td><td>write.orders</td><td>إلغاء طول ما هو مستني</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>الرد بيقول إيه</h2>
+  <div class="tw"><table>
+    <thead><tr><th>الحقل</th><th>معناه</th></tr></thead>
+    <tbody>
+      <tr><td><code>open</code></td><td>المحل مفتوح دلوقتي ولا مقفول — النظام هو اللي بيحسبها، مش موقعك</td></tr>
+      <tr><td><code>closed_reason</code></td><td><code>outside_hours</code> أو <code>holiday</code> أو <code>temporarily_closed</code></td></tr>
+      <tr><td><code>next_open_at</code></td><td>أول وقت المحل هيفتح فيه (ISO بالـUTC) — اعرضه للعميل بدل ما تسيبه يطلب وهو مقفول</td></tr>
+      <tr><td><code>hours</code></td><td>أسبوع المحل: <code>tz</code>، و<code>week</code> فيه أيام الأسبوع وكل يوم <code>periods</code> — <code>from</code> و<code>to</code> بالدقايق من نص الليل، ولو <code>to</code> أصغر من <code>from</code> يبقى الفترة بتعدّي نص الليل. وفيه كمان <code>closures</code> (أجازات) و<code>closed_until</code> (إغلاق مؤقت)</td></tr>
+      <tr><td><code>confirm_timeout_minutes</code></td><td>المطعم بيسيب الأوردر مستني التأكيد كام دقيقة قبل ما يترفض لوحده</td></tr>
+      <tr><td><code>stale</code> · <code>stale_hours</code></td><td>المنيو قديم؟ آخر مرة المحل زقّ فيها المنيو كانت امتى</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>الأخطاء</h2>
+  <div class="tw"><table>
+    <thead><tr><th>الكود</th><th>الحالة</th><th>معناها</th></tr></thead>
+    <tbody>
+      <tr><td><code>missing_credentials</code></td><td>401</td><td>مفيش توقيع في الطلب</td></tr>
+      <tr><td><code>bad_signature</code></td><td>401</td><td>التوقيع مش مطابق</td></tr>
+      <tr><td><code>clock_skew</code></td><td>401</td><td>الوقت بعيد عن السيرفر أكتر من ٥ دقايق</td></tr>
+      <tr><td><code>replay</code></td><td>401</td><td>الـ nonce اتستخدم قبل كده</td></tr>
+      <tr><td><code>rate_limited</code></td><td>429</td><td>عدّيت الحد — استنى <code>Retry-After</code></td></tr>
+      <tr><td><code>shop_closed</code></td><td>409</td><td>المحل مقفول — <code>next_open_at</code> بيقول إمتى يفتح</td></tr>
+      <tr><td><code>item_unavailable</code></td><td>422</td><td>الصنف مش في المنيو الحالي</td></tr>
+      <tr><td><code>cannot_cancel</code></td><td>409</td><td>المطعم رد على الأوردر خلاص</td></tr>
+    </tbody>
+  </table></div>
+
+  <h2>الويب هوكس</h2>
+  <div class="events">order.pending_confirmation<br>order.confirmed<br>order.rejected<br>order.status_changed<br>order.cancelled</div>
+  <p style="margin-top:10px">كل ويب هوك بيوصل على العنوان اللي تحدده، وموقّع بنفس السر: HMAC-SHA256 على <code>timestamp + "." + body</code> في هيدر <code>X-SRCF-Signature</code>. لو موقعك مردّش بنجاح، بتتعاد ٣ مرات.</p>
+
+  <h2>جرّب من هنا</h2>
+  <p class="note">التجربة دي بتوقّع في المتصفح بنفسك وتبعت للمفتاح اللي تكتبه — مفيش سر بيتبعت لأي حد غير الخدمة نفسها. استخدم مفتاح تجربة من البرنامج، متحطش سر شغل حقيقي على جهاز مش بتاعك.</p>
+  <div class="card" style="margin-top:10px">
+    <div class="try">
+      <div><label>عنوان الخدمة</label><input id="base" value="https://smartrescafe-api.gym-software.workers.dev"></div>
+      <div><label>المسار</label><input id="path" value="/v1/menu"></div>
+      <div><label>Key ID</label><input id="key" placeholder="sk_live_..."></div>
+      <div><label>السر</label><input id="secret" type="password" placeholder="سر المفتاح (sk_…)"></div>
+    </div>
+    <div style="margin-top:10px;display:flex;gap:8px"><button id="go">ابعت الطلب</button><span id="status" dir="ltr" style="align-self:center;color:#5F7066;font-size:13px;unicode-bidi:isolate"></span></div>
+    <div class="out" id="out" style="margin-top:10px">—</div>
+    <p style="font-size:12.5px;color:#5f7066;margin:8px 0 0">التجربة دي بتعمل طلبات GET بس (المحل والمنيو). إرسال أوردر أو إلغاء محتاج جسم طلب وتوقيعه من السيرفر بتاعك.</p>
+  </div>
+
+  <h2>ملاحظات</h2>
+  <ul>
+    <li>الأسعار والكميات دايمًا من النظام، مش من الموقع. أي سعر يتبعت من الشريك بيتم تجاهله.</li>
+    <li>نفس <code>Idempotency-Key</code> لمدة ٢٤ ساعة بيرجع نفس الأوردر، مش أوردر تاني.</li>
+    <li>الطلب مش بيوصل المطبخ غير بعد ما المطعم يأكده بالتليفون.</li>
+    <li>لو المحل مقفول، الأوردر بيترفض بـ<code>shop_closed</code> وموعد الفتح الجاي — حتى لو الموقع بيعرض المنيو.</li>
+  </ul>
+  <footer>Smart ResCafe · <bdi dir="ltr">0.1.15</bdi> · المواصفات الكاملة: <a href="openapi.json">openapi.json</a></footer>
+</main>
+<script>
+  const enc = new TextEncoder();
+  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  async function sha256(text) { return hex(await crypto.subtle.digest('SHA-256', enc.encode(text))); }
+  async function hmac(secret, msg) {
+    const k = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    return hex(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+  }
+  document.getElementById('go').onclick = async () => {
+    const base = document.getElementById('base').value.replace(/\/+$/, '');
+    const path = document.getElementById('path').value;
+    const key = document.getElementById('key').value.trim();
+    const secret = document.getElementById('secret').value;
+    const out = document.getElementById('out');
+    const status = document.getElementById('status');
+    if (!key || !secret) { out.textContent = 'اكتب المفتاح والسر الأول'; return; }
+    const ts = String(Math.floor(Date.now() / 1000));
+    const nonce = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const bodyHash = await sha256('');
+    const sig = await hmac(secret, ['GET', path, ts, nonce, bodyHash].join('\n'));
+    status.textContent = 'بيبعت…';
+    try {
+      const r = await fetch(base + path, { headers: { 'x-srcf-key': key, 'x-srcf-timestamp': ts, 'x-srcf-nonce': nonce, 'x-srcf-signature': sig } });
+      const text = await r.text();
+      status.textContent = r.status + ' ' + r.statusText;
+      try { out.textContent = JSON.stringify(JSON.parse(text), null, 2).slice(0, 4000); } catch { out.textContent = text.slice(0, 2000); }
+    } catch (e) {
+      status.textContent = 'فشل';
+      out.textContent = String(e);
+    }
+  };
+</script>
+</body>
+</html>

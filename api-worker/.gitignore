@@ -6,3 +6,6 @@ sample-good.json
 sample-refused.json
 report.html
 dev.log
+.wrangler/
+key2.json
+test3-results.json

@@ -1,0 +1,656 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Smart ResCafe API",
+    "version": "v1",
+    "description": "The developer API for a Smart ResCafe shop. A partner's website calls this API to read the shop's menu and send orders; the shop's own program prices every line and confirms the order after ringing the customer. Part of the Smart ResCafe licence, not a paid add-on.",
+    "contact": {
+      "name": "Smart ResCafe",
+      "url": "https://smartrescafe.pages.dev"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://smartrescafe-api.gym-software.workers.dev",
+      "description": "Production"
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "signedRequest": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-SRCF-Signature",
+        "description": "Every request is signed: HMAC-SHA256 over METHOD, path, timestamp, nonce and the SHA-256 of the body, using the key's secret. Send X-SRCF-Key, X-SRCF-Timestamp, X-SRCF-Nonce and X-SRCF-Signature."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "examples": [
+                  "shop_closed"
+                ]
+              },
+              "message": {
+                "type": "string"
+              },
+              "next_open_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      },
+      "Item": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "category_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "name_en": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price": {
+            "type": "number"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sort": {
+            "type": "integer"
+          }
+        }
+      },
+      "Menu": {
+        "type": "object",
+        "properties": {
+          "shop": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string",
+            "examples": [
+              "ج.م"
+            ]
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "closed_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_open_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "pushed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/Hours"
+          },
+          "confirm_timeout_minutes": {
+            "type": "integer",
+            "description": "How long an order waits for the shop to confirm it before it is refused automatically"
+          },
+          "stale_hours": {
+            "type": "number"
+          }
+        }
+      },
+      "OrderRequest": {
+        "type": "object",
+        "required": [
+          "items",
+          "customer"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "item_id",
+                "qty"
+              ],
+              "properties": {
+                "item_id": {
+                  "type": "integer"
+                },
+                "qty": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 99
+                },
+                "notes": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "customer": {
+            "type": "object",
+            "required": [
+              "name",
+              "phone"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "phone": {
+                "type": "string"
+              }
+            }
+          },
+          "fulfilment": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "pickup",
+                  "delivery"
+                ]
+              },
+              "address": {
+                "type": "string"
+              }
+            }
+          },
+          "client_ref": {
+            "type": "string",
+            "description": "Your own reference for the order; also used as the idempotency key when the header is absent."
+          }
+        }
+      },
+      "Order": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending_confirmation",
+              "confirmed",
+              "rejected",
+              "cancelled",
+              "done"
+            ]
+          },
+          "order_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "currency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "progress": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      },
+      "Hours": {
+        "type": "object",
+        "description": "The shop's own week, in the shop's timezone. Periods are minutes after midnight and may cross midnight (to < from).",
+        "properties": {
+          "tz": {
+            "type": "string",
+            "examples": [
+              "Africa/Cairo"
+            ]
+          },
+          "week": {
+            "type": "object",
+            "description": "One entry per weekday key: sun mon tue wed thu fri sat",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "ar": {
+                  "type": "string"
+                },
+                "periods": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "from": {
+                        "type": "integer",
+                        "description": "minutes after midnight"
+                      },
+                      "to": {
+                        "type": "integer",
+                        "description": "minutes after midnight; smaller than from means it runs past midnight"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "closures": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "from": {
+                  "type": "string"
+                },
+                "to": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "closed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "Shop": {
+        "type": "object",
+        "properties": {
+          "shop": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            }
+          },
+          "open": {
+            "type": "boolean"
+          },
+          "closed_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_open_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "hours": {
+            "$ref": "#/components/schemas/Hours"
+          },
+          "pushed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "stale": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "security": [
+    {
+      "signedRequest": []
+    }
+  ],
+  "paths": {
+    "/v1/health": {
+      "get": {
+        "summary": "Is the API up",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "The service is up"
+          }
+        }
+      }
+    },
+    "/v1/shop": {
+      "get": {
+        "summary": "The shop: name, currency, open or closed, the week's hours",
+        "responses": {
+          "200": {
+            "description": "Shop summary",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Shop"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or bad signature",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/menu": {
+      "get": {
+        "summary": "The current menu with prices and availability",
+        "responses": {
+          "200": {
+            "description": "The menu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Menu"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The shop has not published a menu yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/items/{id}": {
+      "get": {
+        "summary": "One item",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Item"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not on the current menu",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders": {
+      "post": {
+        "summary": "Send an order; it waits for the restaurant to confirm",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The same key for 24 hours returns the first order instead of creating a second one."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted and waiting for the restaurant's phone call",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "shop_closed: the shop is shut right now, next_open_at says when it opens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "item_unavailable, bad_quantity, customer_required or address_required",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{id}": {
+      "get": {
+        "summary": "Read an order's state",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The order",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{id}/cancel": {
+      "post": {
+        "summary": "Cancel while the order is still waiting",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Order"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "cannot_cancel: the restaurant already answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "order": {
+      "post": {
+        "summary": "Order events sent to the partner's URL",
+        "description": "Events: order.pending_confirmation, order.confirmed, order.rejected, order.status_changed, order.cancelled. Each carries X-SRCF-Event, X-SRCF-Timestamp and X-SRCF-Signature, where the signature is HMAC-SHA256 of timestamp + '.' + body with the key's secret.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "event": {
+                    "type": "string"
+                  },
+                  "order": {
+                    "$ref": "#/components/schemas/Order"
+                  },
+                  "at": {
+                    "type": "string",
+                    "format": "date-time"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Received; anything else is retried with backoff"
+          }
+        }
+      }
+    }
+  }
+}
