@@ -357,6 +357,7 @@ function sidebarItems() {
     { href: '#/pos', icon: ICON.cashier, label: 'كاشير سريع', perm: 'pos' },
     { href: '#/menu', icon: ICON.menu, label: 'المنيو والأصناف', perm: 'menu' },
     { href: '#/kitchen', icon: ICON.kitchen, label: 'المطبخ', perm: 'kitchen' },
+    { href: '#/online-orders', icon: ICON.cart, label: 'تأكيد الأونلاين', perm: 'orders' },
     { href: '#/buy', icon: ICON.buy, label: 'المخزون والمواد', perm: 'stock' },
     { href: '#/profit', icon: ICON.reports, label: 'الأرباح', perm: 'profit' },
     { href: '#/reports', icon: ICON.reports, label: 'التقارير', perm: 'reports' },
@@ -1536,13 +1537,17 @@ async function screenOnlineConfirm() {
 
   const card = (r) => {
     const urgent = r.minutes_left <= 2;
-    const items = r.items.map((i) => `<div class="oline"><span>${esc(i.name)}</span><span>×${i.qty}</span><span>${money(i.unit_price * i.qty)}</span></div>`).join('');
+    const items = r.items.map((i) => `<div class="oline" style="display:grid;grid-template-columns:1fr 70px 110px;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid #EEF2EF">
+      <span>${esc(i.name)}</span>
+      <span style="text-align:center;color:#5F7066">الكمية ${i.qty}</span>
+      <span style="text-align:left;font-weight:700">${money(i.unit_price * i.qty)} <span style="font-weight:400;color:#5F7066">ج.م</span></span>
+    </div>`).join('');
     return `<div class="panel" style="margin-bottom:10px;border-inline-start:4px solid ${urgent ? '#D8232B' : '#0F5C3A'}">
       <div class="strip" style="border:none;background:none">
         <span class="stat">طلب <b>#${esc(r.number)}</b></span>
         <span class="stat" style="${urgent ? 'background:#D8232B;color:#fff' : ''}">فاضل <b>${r.minutes_left}</b> دقيقة</span>
         <span class="stat">${r.type === 'delivery' ? 'توصيل' : 'استلام'}</span>
-        <span class="stat">الإجمالي <b>${money(r.total)}</b></span>
+        <span class="stat">الإجمالي <b>${money(r.total)} ج.م</b></span>
         <div class="spacer"></div>
         <a class="btn green" href="tel:${esc(r.phone)}" style="text-decoration:none">اتصل بالعميل ${esc(r.phone)}</a>
       </div>
