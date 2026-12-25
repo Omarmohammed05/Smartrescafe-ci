@@ -37,9 +37,14 @@ function menuFor(db) {
   const cats = db.prepare('SELECT id,name,color,sort FROM categories WHERE active=1 ORDER BY sort,id').all();
   const items = db.prepare(`SELECT id,category_id,name,name_en,price,image,sort FROM items
     WHERE active=1 ORDER BY sort,id`).all();
+  // Hours go out with the snapshot so the public menu and the developer API can say
+  // "closed" without waking the shop. A shop with no hours set sends null, which means open.
+  const hours = require('./hours');
+  const schedule = hours.getHours(db);
   return {
     shop: getSetting(db, 'shop_name', '') || (branch ? branch.name : ''),
     currency: getSetting(db, 'currency', 'ج.م'),
+    hours: schedule ? hours.summarise(schedule) : null,
     categories: cats.map((c) => ({ id: c.id, name: c.name, color: c.color || null })),
     items: items.map((i) => ({
       id: i.id, category_id: i.category_id, name: i.name, name_en: i.name_en || null,
@@ -352,11 +357,89 @@ function progressOf(db, orderId) {
   return anyStarted ? 'preparing' : 'received';
 }
 
+// ---------------------------------------------------------------- the developer API
+// A partner's website talks to the API worker; the shop drains what it collected, saves each
+// order through the same intake the QR page uses (so the system prices it and a repeat cannot
+// make a second order), then answers with its own order number and total.
+function apiBase(db) {
+  return String(getSetting(db, 'api_base', '') || '').replace(/\/+$/, '');
+}
+function ensureApiMap(db) {
+  db.prepare('CREATE TABLE IF NOT EXISTS api_orders_map(api_id TEXT PRIMARY KEY, order_id INTEGER, pushed_progress TEXT, created_at TEXT)').run();
+}
+async function drainApi(db) {
+  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  const base = apiBase(db);
+  if (!base) return { ok: false, skipped: 'no address' };
+  const shopToken = token(db);
+  let pulled;
+  try {
+    pulled = await postWithKey(base + '/v1/shop/pull', { shop_token: shopToken }, { 'x-push-key': pushKey(db) });
+  } catch (e) {
+    setSetting(db, 'api_last_pull_error', e.message);
+    return { ok: false, error: e.message };
+  }
+  setSetting(db, 'api_last_pull_error', null);
+  setSetting(db, 'api_last_pull', nowLocal());
+  ensureApiMap(db);
+
+  const saved = [];
+  for (const o of (pulled && pulled.orders) || []) {
+    const lines = (o.lines || []).map((l) => ({ itemId: l.item_id, qty: l.qty, note: l.notes }));
+    const type = (o.fulfilment && o.fulfilment.type) || 'pickup';
+    const address = (o.fulfilment && o.fulfilment.address) || '';
+    const r = submitOrder(db, {
+      client_ref: 'api:' + o.id,
+      lines,
+      note: type === 'delivery' ? ('توصيل: ' + address) : '',
+      phone: (o.customer && o.customer.phone) || '',
+      type: type === 'delivery' ? 'delivery' : 'pickup',
+    });
+    if (r.status !== 200) {
+      await postWithKey(base + '/v1/shop/ack', { shop_token: shopToken, id: o.id, accepted: false, reason: (r.body && r.body.error) || 'مرفوض' }, { 'x-push-key': pushKey(db) }).catch(() => {});
+      continue;
+    }
+    db.prepare('INSERT OR REPLACE INTO api_orders_map(api_id, order_id, pushed_progress, created_at) VALUES(?,?,?,?)')
+      .run(String(o.id), r.body.order.id, null, nowLocal());
+    try {
+      await postWithKey(base + '/v1/shop/ack', {
+        shop_token: shopToken, id: o.id, accepted: true,
+        order_number: r.body.order.number, total: r.body.order.total,
+        currency: getSetting(db, 'currency', 'ج.م'),
+      }, { 'x-push-key': pushKey(db) });
+    } catch (e) { /* the order exists here; the ack can be retried next round */ }
+    saved.push({ apiId: o.id, number: r.body.order.number });
+  }
+
+  let pushed = 0;
+  try {
+    const rows = db.prepare('SELECT api_id, order_id, pushed_progress FROM api_orders_map').all();
+    for (const row of rows) {
+      const progress = progressOf(db, row.order_id);
+      if (!progress || progress === row.pushed_progress) continue;
+      await postWithKey(base + '/v1/shop/status', { shop_token: shopToken, id: row.api_id, state: 'accepted', progress: JSON.parse(progress) }, { 'x-push-key': pushKey(db) }).catch(() => {});
+      db.prepare('UPDATE api_orders_map SET pushed_progress=? WHERE api_id=?').run(progress, row.api_id);
+      pushed += 1;
+    }
+  } catch (e) { /* progress is best effort */ }
+  return { ok: true, saved: saved.length, pushed };
+}
+function apiState(db) {
+  return {
+    base: apiBase(db),
+    last_pull: getSetting(db, 'api_last_pull', null),
+    last_pull_error: getSetting(db, 'api_last_pull_error', null),
+    orders_today: (() => { try { return db.prepare("SELECT COUNT(*) c FROM online_orders WHERE created_at LIKE ? AND client_ref LIKE 'api:%'").get(nowLocal().slice(0, 10) + '%').c; } catch (e) { return 0; } })(),
+  };
+}
+
 async function collectOnce(db, opts = {}) {
   const post = opts.post || defaultPost;
   if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
   let menuOut = null;
   try { menuOut = await drainMenu(db); } catch (e) { setSetting(db, 'menu_last_drain_error', e.message); }
+  let apiOut = null;
+  try { apiOut = await drainApi(db); } catch (e) { setSetting(db, 'api_last_pull_error', e.message); }
   const url = relayUrl(db);
   if (!url) return { ok: true, saved: menuOut ? menuOut.saved : 0, menu: menuOut };
   const creds = credentials(db);
@@ -430,4 +513,5 @@ module.exports = {
   featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
   registerBranch, ensureShopRegistered, progressOf, collectOnce, start, stop, relayUrl,
   menuBase, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
+  apiBase, drainApi, apiState,
 };
