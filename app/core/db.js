@@ -43,6 +43,8 @@ function migrate(db) {
   // a database that arrives on a different machine is recorded, so the screen can say why
   if (!cols('license_state').includes('moved_from')) db.exec('ALTER TABLE license_state ADD COLUMN moved_from TEXT');
   if (!cols('license_state').includes('moved_at')) db.exec('ALTER TABLE license_state ADD COLUMN moved_at TEXT');
+  // an online order waits in 'held' with this marker until the restaurant rings the customer
+  if (!cols('online_orders').includes('confirm_state')) db.exec('ALTER TABLE online_orders ADD COLUMN confirm_state TEXT');
   // a menu is shared until a branch needs its own prices: NULL means every branch
   if (!cols('items').includes('branch_id')) db.exec('ALTER TABLE items ADD COLUMN branch_id INTEGER');
   if (cols('online_orders').length && !cols('online_orders').includes('relay_id')) db.exec('ALTER TABLE online_orders ADD COLUMN relay_id TEXT');

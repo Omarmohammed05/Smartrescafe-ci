@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+const p = '/downloads/smartrescafe/app/core/online.js';
+let s = fs.readFileSync(p, 'utf8');
+const bad1 = `"SELECT status FROM order_items WHERE order_id=? AND status<>"void""`;
+const good1 = `"SELECT status FROM order_items WHERE order_id=? AND status<>'void'"`;
+const bad2 = `'SELECT name, qty, unit_price, notes FROM order_items WHERE order_id=? AND status<>"void"'`;
+const good2 = `"SELECT name, qty, unit_price, notes FROM order_items WHERE order_id=? AND status<>'void'"`;
+if (s.includes(bad1)) s = s.replace(bad1, good1);
+if (s.includes(bad2)) s = s.replace(bad2, good2);
+fs.writeFileSync(p, s);
+console.log('repaired', s.includes(bad1), s.includes(bad2));
