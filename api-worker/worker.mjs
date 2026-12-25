@@ -73,6 +73,7 @@ function menuBody(row) {
     categories: payload.categories || [],
     items: payload.items || [],
     hours: payload.hours || null,
+    confirm_timeout_minutes: payload.confirm_timeout_minutes || 0,
     pushed_at: row.pushed_at,
     stale: !(ageHours < 12),
     stale_hours: Math.max(0, Math.round(ageHours)),
@@ -176,6 +177,32 @@ function orderView(row) {
   };
 }
 
+// An online order waits for the restaurant to ring the customer and confirm it. If nobody
+// answers in the time the shop allows, it is refused with a reason rather than left hanging.
+async function expireStale(env, ctx, shopToken, menu) {
+  const minutes = Number((menu && menu.confirm_timeout_minutes) || 0);
+  if (!minutes) return 0;
+  const cutoff = new Date(Date.now() - minutes * 60000).toISOString();
+  const stale = await env.DB.prepare("SELECT * FROM api_orders WHERE shop_token=? AND state='pending_confirmation' AND created_at < ?")
+    .bind(shopToken, cutoff).all();
+  let n = 0;
+  for (const row of (stale.results || [])) {
+    const now = new Date().toISOString();
+    await env.DB.prepare("UPDATE api_orders SET state='rejected', reason=?, updated_at=? WHERE id=?")
+      .bind('no_answer', now, row.id).run();
+    const key = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=?').bind(row.key_id).first();
+    if (key) {
+      const secret = await decryptSecret(env, key.secret_enc).catch(() => null);
+      if (secret) {
+        const fresh = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(row.id).first();
+        ctx.waitUntil(fireWebhook(env, ctx, fresh, 'order.rejected', secret));
+      }
+    }
+    n += 1;
+  }
+  return n;
+}
+
 async function fireWebhook(env, ctx, orderRow, event, secret) {
   const hook = await env.DB.prepare('SELECT * FROM api_webhooks WHERE key_id=? AND active=1').bind(orderRow.key_id).first();
   if (!hook || !hook.url) return;
@@ -218,7 +245,9 @@ export default {
       const action = path.slice('/v1/shop/'.length);
 
       if (action === 'pull') {
-        const rows = await env.DB.prepare("SELECT * FROM api_orders WHERE shop_token=? AND state='pending' ORDER BY created_at LIMIT 20")
+        const snapRow = await snapshot(env, shop.shopToken);
+        await expireStale(env, ctx, shop.shopToken, snapRow ? menuBody(snapRow) : null);
+        const rows = await env.DB.prepare("SELECT * FROM api_orders WHERE shop_token=? AND state='pending_confirmation' ORDER BY created_at LIMIT 20")
           .bind(shop.shopToken).all();
         return json({ orders: (rows.results || []).map(orderView) });
       }
@@ -228,7 +257,7 @@ export default {
         const row = await env.DB.prepare('SELECT * FROM api_orders WHERE id=? AND shop_token=?').bind(id, shop.shopToken).first();
         if (!row) return err(404, 'order_not_found', 'No such order for this shop');
         const accepted = shop.body.accepted !== false;
-        const state = accepted ? 'accepted' : 'rejected';
+        const state = accepted ? 'confirmed' : 'rejected';
         const now = new Date().toISOString();
         await env.DB.prepare('UPDATE api_orders SET state=?, order_number=?, total=?, currency=?, reason=?, updated_at=? WHERE id=?')
           .bind(state, String(shop.body.order_number || ''), shop.body.total === undefined ? null : Number(shop.body.total),
@@ -237,7 +266,7 @@ export default {
         const key = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=?').bind(row.key_id).first();
         if (key) {
           const secret = await decryptSecret(env, key.secret_enc).catch(() => null);
-          if (secret) ctx.waitUntil(fireWebhook(env, ctx, fresh, accepted ? 'order.accepted' : 'order.rejected', secret));
+          if (secret) ctx.waitUntil(fireWebhook(env, ctx, fresh, accepted ? 'order.confirmed' : 'order.rejected', secret));
         }
         return json({ ok: true, order: orderView(fresh) });
       }
@@ -373,11 +402,14 @@ export default {
         const now = new Date().toISOString();
         const payload = JSON.stringify({ lines, customer, fulfilment, client_ref: body.client_ref || null });
         await env.DB.prepare('INSERT INTO api_orders(id,key_id,shop_token,payload,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?)')
-          .bind(id, key.key_id, key.shop_token, payload, 'pending', now, now).run();
+          .bind(id, key.key_id, key.shop_token, payload, 'pending_confirmation', now, now).run();
+
+        const freshRow = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(id).first();
+        ctx.waitUntil(fireWebhook(env, ctx, freshRow, 'order.pending_confirmation', secret));
 
         const response = {
-          id, state: 'pending',
-          note: 'The shop prices every line from its own system and confirms through the webhook.',
+          id, state: 'pending_confirmation',
+          note: 'The restaurant rings the customer to confirm. Nothing goes to the kitchen until it does; watch the webhook for order.confirmed or order.rejected.',
           lines: lines.map((l) => ({ item_id: l.item_id, name: l.name, qty: l.qty })),
           created_at: now,
         };
@@ -393,12 +425,14 @@ export default {
       const orderMatch = path.match(/^\/v1\/orders\/([^/]+)(\/cancel)?$/);
       if (orderMatch) {
         const id = decodeURIComponent(orderMatch[1]);
+        const snapRow = await snapshot(env, key.shop_token);
+        await expireStale(env, ctx, key.shop_token, snapRow ? menuBody(snapRow) : null);
         const row = await env.DB.prepare('SELECT * FROM api_orders WHERE id=? AND key_id=?').bind(id, key.key_id).first();
         if (!row) return err(404, 'order_not_found', 'No such order for this key');
 
         if (orderMatch[2]) {
           const bad = needs('write.orders', scopes); if (bad) return bad;
-          if (row.state !== 'pending') return err(409, 'cannot_cancel', 'The shop already answered this order', { state: row.state });
+          if (row.state !== 'pending_confirmation') return err(409, 'cannot_cancel', 'The shop already answered this order', { state: row.state });
           const now = new Date().toISOString();
           await env.DB.prepare("UPDATE api_orders SET state='cancelled', updated_at=? WHERE id=?").bind(now, id).run();
           const fresh = await env.DB.prepare('SELECT * FROM api_orders WHERE id=?').bind(id).first();

@@ -43,14 +43,15 @@ const html = `<!doctype html>
   pre{margin:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;line-height:1.5;white-space:pre-wrap;unicode-bidi:plaintext;max-height:250px;overflow:hidden}
   .foot{margin-top:16px;color:var(--dim);font-size:12.5px;line-height:1.65}
 </style></head><body>
-  <h1>Smart ResCafe API — phase 2 acceptance run</h1>
+  <h1>Smart ResCafe API — phase 2 acceptance run (with order confirmation)</h1>
   <div class="sub">${new Date(run.at).toLocaleString('en-GB', { timeZone: 'Africa/Cairo' })} · real Workers runtime · real D1 · real webhook receiver on a socket · nothing deployed</div>
   <div class="badges">
     <div class="badge ok"><b>${passed}/${run.results.length}</b> cases passed</div>
-    <div class="badge">orders <b>pending → accepted</b> · shop pulls and prices</div>
+    <div class="badge">orders <b>pending_confirmation → confirmed</b> · shop pulls, rings and confirms</div>
     <div class="badge">idempotency <b>24h</b> · one order, not two</div>
     <div class="badge">webhooks <b>signed + retried</b></div>
     <div class="badge">closed shop <b>409 shop_closed</b></div>
+    <div class="badge">orders wait for <b>confirmation</b> · auto-refused after the shop's window</div>
   </div>
   <table><thead><tr><th>#</th><th>Case</th><th>Expect</th><th>Got</th><th>Detail</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>
   <div class="cols">

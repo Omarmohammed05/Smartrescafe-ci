@@ -70,16 +70,24 @@ const menu = (shopName) => JSON.stringify({
 
 const openSnap = JSON.parse(menu('مطعم النيل'));
 openSnap.hours = allDay;
+openSnap.confirm_timeout_minutes = 10;
 const closedSnap = JSON.parse(menu('مطعم النيل'));
 closedSnap.hours = twoShifts;
+closedSnap.confirm_timeout_minutes = 10;
 
 const openKey = key('sk_live_open0001', 'demo-shop-token', ['read.menu', 'read.orders', 'write.orders'], 200, 'http://127.0.0.1:9099/hook');
 const closedKey = key('sk_live_closed001', 'closed-shop-token', ['read.menu', 'read.orders', 'write.orders'], 200, 'http://127.0.0.1:9099/hook');
+const slowKey = key('sk_live_slow00001', 'slow-shop-token', ['read.menu', 'read.orders', 'write.orders'], 200, 'http://127.0.0.1:9099/hook');
+
+const slowSnap = JSON.parse(menu('مطعم النيل'));
+slowSnap.hours = allDay;
+slowSnap.confirm_timeout_minutes = 0.05;
 
 const sql = [
-  ...openKey.sql, ...closedKey.sql,
+  ...openKey.sql, ...closedKey.sql, ...slowKey.sql,
   `INSERT OR REPLACE INTO menu_snapshots(token,payload,shop,pushed_at,key_hash) VALUES('demo-shop-token','${JSON.stringify(openSnap).replace(/'/g, "''")}','مطعم النيل','${new Date().toISOString()}','${pushHash}');`,
   `INSERT OR REPLACE INTO menu_snapshots(token,payload,shop,pushed_at,key_hash) VALUES('closed-shop-token','${JSON.stringify(closedSnap).replace(/'/g, "''")}','مطعم النيل','${new Date().toISOString()}','${pushHash}');`,
+  `INSERT OR REPLACE INTO menu_snapshots(token,payload,shop,pushed_at,key_hash) VALUES('slow-shop-token','${JSON.stringify(slowSnap).replace(/'/g, "''")}','مطعم النيل','${new Date().toISOString()}','${pushHash}');`,
 ].join('\n');
 
 console.log(sql);
@@ -87,4 +95,5 @@ fs.writeFileSync(new URL('./key2.json', import.meta.url), JSON.stringify({
   push_key: PUSH_KEY,
   open: { key_id: openKey.keyId, secret: openKey.secret, shop_token: 'demo-shop-token' },
   closed: { key_id: closedKey.keyId, secret: closedKey.secret, shop_token: 'closed-shop-token' },
+  slow: { key_id: slowKey.keyId, secret: slowKey.secret, shop_token: 'slow-shop-token' },
 }, null, 2));

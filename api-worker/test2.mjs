@@ -55,9 +55,13 @@ const order = {
   fulfilment: { type: 'delivery', address: 'شارع الجيش، دمياط' },
   client_ref: 'site-order-1',
 };
-const created = await call('order accepted while the shop is open', 202, { method: 'POST', path: '/v1/orders', body: order, headers: { 'idempotency-key': 'idem-1' } });
+const created = await call('order waits for confirmation, not accepted', 202, { method: 'POST', path: '/v1/orders', body: order, headers: { 'idempotency-key': 'idem-1' } });
 const orderId = created.body && created.body.id;
 console.log(`      order ${orderId} · ${created.body.lines.length} lines · state ${created.body.state}`);
+await new Promise((r) => setTimeout(r, 700));
+const pendingHook = received.find((r) => r.event === 'order.pending_confirmation');
+results.push({ name: 'webhook order.pending_confirmation arrived', expect: 1, got: pendingHook ? 1 : 0, code: pendingHook ? 'order.pending_confirmation' : 'none', ok: !!pendingHook });
+console.log(`${pendingHook ? 'PASS' : 'FAIL'}  ${'webhook order.pending_confirmation arrived'.padEnd(46)} ${pendingHook ? 'yes' : 'no'}`);
 
 // 2. the same order sent again
 const again = await call('same idempotency key, second send', 202, { method: 'POST', path: '/v1/orders', body: order, headers: { 'idempotency-key': 'idem-1' } });
@@ -72,22 +76,22 @@ console.log(`      pulled ${pull.body.orders.length} order(s), ours ${pulled ? '
 results.push({ name: 'the order is in the pull', expect: 1, got: pulled ? 1 : 0, code: '', ok: !!pulled });
 
 // 4. the shop accepts and prices it
-await call('shop accepts with its own number and total', 200, { method: 'POST', path: '/v1/shop/ack', body: { shop_token: keys.open.shop_token, id: orderId, accepted: true, order_number: '1042', total: 190, currency: 'ج.م' }, headers: { 'x-push-key': PUSH } });
+await call('shop confirms with its own number and total', 200, { method: 'POST', path: '/v1/shop/ack', body: { shop_token: keys.open.shop_token, id: orderId, accepted: true, order_number: '1042', total: 190, currency: 'ج.م' }, headers: { 'x-push-key': PUSH } });
 await new Promise((r) => setTimeout(r, 700));
 
 // 5. the partner hears about it, signed
-const accepted = received.find((r) => r.event === 'order.accepted');
+const accepted = received.find((r) => r.event === 'order.confirmed');
 const sigOk = accepted && accepted.sig === crypto.createHmac('sha256', keys.open.secret).update(accepted.ts + '.' + accepted.body).digest('hex');
-results.push({ name: 'webhook order.accepted arrived', expect: 1, got: accepted ? 1 : 0, code: accepted ? 'order.accepted' : 'none', ok: !!accepted });
-console.log(`${accepted ? 'PASS' : 'FAIL'}  ${'webhook order.accepted arrived'.padEnd(46)} ${accepted ? 'yes' : 'no'}`);
+results.push({ name: 'webhook order.confirmed arrived', expect: 1, got: accepted ? 1 : 0, code: accepted ? 'order.confirmed' : 'none', ok: !!accepted });
+console.log(`${accepted ? 'PASS' : 'FAIL'}  ${'webhook order.confirmed arrived'.padEnd(46)} ${accepted ? 'yes' : 'no'}`);
 results.push({ name: 'webhook signature verifies', expect: 1, got: sigOk ? 1 : 0, code: sigOk ? 'verified' : 'bad', ok: !!sigOk });
 console.log(`${sigOk ? 'PASS' : 'FAIL'}  ${'webhook signature verifies'.padEnd(46)} ${sigOk ? 'verified' : 'bad'}`);
 
 // 6. the partner reads the order back
 const read = await call('partner reads the order', 200, { path: `/v1/orders/${orderId}` });
-const readOk = read.body && read.body.state === 'accepted' && read.body.order_number === '1042' && read.body.total === 190;
-results.push({ name: 'order shows accepted, number and total', expect: 1, got: readOk ? 1 : 0, code: readOk ? 'accepted/1042/190' : 'mismatch', ok: !!readOk });
-console.log(`${readOk ? 'PASS' : 'FAIL'}  ${'order shows accepted, number and total'.padEnd(46)} ${read.body && read.body.state} ${read.body && read.body.order_number} ${read.body && read.body.total}`);
+const readOk = read.body && read.body.state === 'confirmed' && read.body.order_number === '1042' && read.body.total === 190;
+results.push({ name: 'order shows confirmed, number and total', expect: 1, got: readOk ? 1 : 0, code: readOk ? 'accepted/1042/190' : 'mismatch', ok: !!readOk });
+console.log(`${readOk ? 'PASS' : 'FAIL'}  ${'order shows confirmed, number and total'.padEnd(46)} ${read.body && read.body.state} ${read.body && read.body.order_number} ${read.body && read.body.total}`);
 
 // 7. a kitchen update
 await call('shop sends a kitchen update', 200, { method: 'POST', path: '/v1/shop/status', body: { shop_token: keys.open.shop_token, id: orderId, state: 'accepted', progress: { stage: 'kitchen', at: new Date().toISOString() } }, headers: { 'x-push-key': PUSH } });
@@ -97,7 +101,7 @@ results.push({ name: 'webhook order.status_changed arrived', expect: 1, got: sta
 console.log(`${statusHook ? 'PASS' : 'FAIL'}  ${'webhook order.status_changed arrived'.padEnd(46)} ${statusHook ? 'yes' : 'no'}`);
 
 // 8. cancelling an order the shop already took
-await call('cancel after the shop accepted', 409, { method: 'POST', path: `/v1/orders/${orderId}/cancel`, body: {} });
+await call('cancel after the shop confirmed', 409, { method: 'POST', path: `/v1/orders/${orderId}/cancel`, body: {} });
 
 // 9. an item that is not on the menu
 await call('order with an unknown item', 422, { method: 'POST', path: '/v1/orders', body: { items: [{ item_id: 999, qty: 1 }], customer: { name: 'أحمد', phone: '01000000000' } } });
@@ -117,6 +121,18 @@ console.log(`${stateOk ? 'PASS' : 'FAIL'}  ${'shop status: open=false + next_ope
 
 // 12. a wrong push key cannot drain a shop
 await call('pull with a wrong push key', 403, { method: 'POST', path: '/v1/shop/pull', body: { shop_token: keys.open.shop_token }, headers: { 'x-push-key': 'wrong-push-key-999999' } });
+
+// 13. a shop that never answers: the order refuses itself after the window it allows
+const slowOrder = await call('order at a shop that will not answer', 202, { key: keys.slow, method: 'POST', path: '/v1/orders', body: { ...order, client_ref: 'site-order-slow' } });
+const slowId = slowOrder.body && slowOrder.body.id;
+await new Promise((r) => setTimeout(r, 4200));
+const expired = await call('unanswered order refuses itself', 200, { key: keys.slow, path: `/v1/orders/${slowId}` });
+const expiredOk = expired.body && expired.body.state === 'rejected' && expired.body.reason === 'no_answer';
+results.push({ name: 'auto-refused with reason no_answer', expect: 1, got: expiredOk ? 1 : 0, code: expired.body ? expired.body.state + '/' + expired.body.reason : '', ok: !!expiredOk });
+console.log(`${expiredOk ? 'PASS' : 'FAIL'}  ${'auto-refused with reason no_answer'.padEnd(46)} ${expired.body && expired.body.state} / ${expired.body && expired.body.reason}`);
+const rejectedHook = received.find((r) => r.event === 'order.rejected');
+results.push({ name: 'webhook order.rejected arrived', expect: 1, got: rejectedHook ? 1 : 0, code: rejectedHook ? 'order.rejected' : 'none', ok: !!rejectedHook });
+console.log(`${rejectedHook ? 'PASS' : 'FAIL'}  ${'webhook order.rejected arrived'.padEnd(46)} ${rejectedHook ? 'yes' : 'no'}`);
 
 const passed = results.filter((r) => r.ok).length;
 console.log(`\n${passed}/${results.length} cases passed`);

@@ -1,17 +1,17 @@
 {
-  "at": "2026-12-25T08:42:52.682Z",
+  "at": "2026-12-25T08:47:31.297Z",
   "base": "http://127.0.0.1:8787",
   "results": [
     {
-      "name": "order accepted while the shop is open",
+      "name": "order waits for confirmation, not accepted",
       "expect": 202,
       "got": 202,
       "code": "",
       "ok": true,
       "parsed": {
-        "id": "ord_a651575b69ae1f21",
-        "state": "pending",
-        "note": "The shop prices every line from its own system and confirms through the webhook.",
+        "id": "ord_fd1f0a3a2fe63f91",
+        "state": "pending_confirmation",
+        "note": "The restaurant rings the customer to confirm. Nothing goes to the kitchen until it does; watch the webhook for order.confirmed or order.rejected.",
         "lines": [
           {
             "item_id": 101,
@@ -24,8 +24,15 @@
             "qty": 1
           }
         ],
-        "created_at": "2026-12-25T08:42:51.097Z"
+        "created_at": "2026-12-25T08:47:24.785Z"
       }
+    },
+    {
+      "name": "webhook order.pending_confirmation arrived",
+      "expect": 1,
+      "got": 1,
+      "code": "order.pending_confirmation",
+      "ok": true
     },
     {
       "name": "same idempotency key, second send",
@@ -34,9 +41,9 @@
       "code": "",
       "ok": true,
       "parsed": {
-        "id": "ord_a651575b69ae1f21",
-        "state": "pending",
-        "note": "The shop prices every line from its own system and confirms through the webhook.",
+        "id": "ord_fd1f0a3a2fe63f91",
+        "state": "pending_confirmation",
+        "note": "The restaurant rings the customer to confirm. Nothing goes to the kitchen until it does; watch the webhook for order.confirmed or order.rejected.",
         "lines": [
           {
             "item_id": 101,
@@ -49,7 +56,7 @@
             "qty": 1
           }
         ],
-        "created_at": "2026-12-25T08:42:51.097Z",
+        "created_at": "2026-12-25T08:47:24.785Z",
         "duplicate": true
       }
     },
@@ -69,15 +76,15 @@
       "parsed": {
         "orders": [
           {
-            "id": "ord_a651575b69ae1f21",
-            "state": "pending",
+            "id": "ord_fd1f0a3a2fe63f91",
+            "state": "pending_confirmation",
             "order_number": null,
             "total": null,
             "currency": null,
             "progress": null,
             "reason": null,
-            "created_at": "2026-12-25T08:42:51.097Z",
-            "updated_at": "2026-12-25T08:42:51.097Z",
+            "created_at": "2026-12-25T08:47:24.785Z",
+            "updated_at": "2026-12-25T08:47:24.785Z",
             "lines": [
               {
                 "item_id": 101,
@@ -114,7 +121,7 @@
       "ok": true
     },
     {
-      "name": "shop accepts with its own number and total",
+      "name": "shop confirms with its own number and total",
       "expect": 200,
       "got": 200,
       "code": "",
@@ -122,15 +129,15 @@
       "parsed": {
         "ok": true,
         "order": {
-          "id": "ord_a651575b69ae1f21",
-          "state": "accepted",
+          "id": "ord_fd1f0a3a2fe63f91",
+          "state": "confirmed",
           "order_number": "1042",
           "total": 190,
           "currency": "ج.م",
           "progress": null,
           "reason": null,
-          "created_at": "2026-12-25T08:42:51.097Z",
-          "updated_at": "2026-12-25T08:42:51.150Z",
+          "created_at": "2026-12-25T08:47:24.785Z",
+          "updated_at": "2026-12-25T08:47:25.555Z",
           "lines": [
             {
               "item_id": 101,
@@ -159,10 +166,10 @@
       }
     },
     {
-      "name": "webhook order.accepted arrived",
+      "name": "webhook order.confirmed arrived",
       "expect": 1,
       "got": 1,
-      "code": "order.accepted",
+      "code": "order.confirmed",
       "ok": true
     },
     {
@@ -179,15 +186,15 @@
       "code": "",
       "ok": true,
       "parsed": {
-        "id": "ord_a651575b69ae1f21",
-        "state": "accepted",
+        "id": "ord_fd1f0a3a2fe63f91",
+        "state": "confirmed",
         "order_number": "1042",
         "total": 190,
         "currency": "ج.م",
         "progress": null,
         "reason": null,
-        "created_at": "2026-12-25T08:42:51.097Z",
-        "updated_at": "2026-12-25T08:42:51.150Z",
+        "created_at": "2026-12-25T08:47:24.785Z",
+        "updated_at": "2026-12-25T08:47:25.555Z",
         "lines": [
           {
             "item_id": 101,
@@ -215,7 +222,7 @@
       }
     },
     {
-      "name": "order shows accepted, number and total",
+      "name": "order shows confirmed, number and total",
       "expect": 1,
       "got": 1,
       "code": "accepted/1042/190",
@@ -230,18 +237,18 @@
       "parsed": {
         "ok": true,
         "order": {
-          "id": "ord_a651575b69ae1f21",
+          "id": "ord_fd1f0a3a2fe63f91",
           "state": "accepted",
           "order_number": "1042",
           "total": 190,
           "currency": "ج.م",
           "progress": {
             "stage": "kitchen",
-            "at": "2026-12-25T08:42:51.887Z"
+            "at": "2026-12-25T08:47:26.290Z"
           },
           "reason": null,
-          "created_at": "2026-12-25T08:42:51.097Z",
-          "updated_at": "2026-12-25T08:42:51.893Z",
+          "created_at": "2026-12-25T08:47:24.785Z",
+          "updated_at": "2026-12-25T08:47:26.294Z",
           "lines": [
             {
               "item_id": 101,
@@ -277,7 +284,7 @@
       "ok": true
     },
     {
-      "name": "cancel after the shop accepted",
+      "name": "cancel after the shop confirmed",
       "expect": 409,
       "got": 409,
       "code": "cannot_cancel",
@@ -315,7 +322,7 @@
           "code": "shop_closed",
           "message": "The shop is closed right now",
           "reason": "temporarily_closed",
-          "next_open_at": "2026-12-25T11:42:52.652Z"
+          "next_open_at": "2026-12-25T11:47:27.037Z"
         }
       }
     },
@@ -323,7 +330,7 @@
       "name": "closed reply carries next_open_at",
       "expect": 1,
       "got": 1,
-      "code": "2026-12-25T11:42:52.652Z",
+      "code": "2026-12-25T11:47:27.037Z",
       "ok": true
     },
     {
@@ -339,7 +346,7 @@
         "items": 5,
         "open": false,
         "closed_reason": "temporarily_closed",
-        "next_open_at": "2026-12-25T11:42:52.666Z",
+        "next_open_at": "2026-12-25T11:47:27.047Z",
         "hours": {
           "tz": "Africa/Cairo",
           "week": {
@@ -436,9 +443,9 @@
             }
           },
           "closures": [],
-          "closed_until": "2026-12-25T11:42:45.652Z"
+          "closed_until": "2026-12-25T11:47:19.382Z"
         },
-        "pushed_at": "2026-12-25T08:42:45.652Z",
+        "pushed_at": "2026-12-25T08:47:19.383Z",
         "stale": false
       }
     },
@@ -461,16 +468,109 @@
           "message": "The push key does not match this shop"
         }
       }
+    },
+    {
+      "name": "order at a shop that will not answer",
+      "expect": 202,
+      "got": 202,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "id": "ord_3b003280bcdffcf2",
+        "state": "pending_confirmation",
+        "note": "The restaurant rings the customer to confirm. Nothing goes to the kitchen until it does; watch the webhook for order.confirmed or order.rejected.",
+        "lines": [
+          {
+            "item_id": 101,
+            "name": "برجر لحم",
+            "qty": 2
+          },
+          {
+            "item_id": 202,
+            "name": "عصير مانجو",
+            "qty": 1
+          }
+        ],
+        "created_at": "2026-12-25T08:47:27.068Z"
+      }
+    },
+    {
+      "name": "unanswered order refuses itself",
+      "expect": 200,
+      "got": 200,
+      "code": "",
+      "ok": true,
+      "parsed": {
+        "id": "ord_3b003280bcdffcf2",
+        "state": "rejected",
+        "order_number": null,
+        "total": null,
+        "currency": null,
+        "progress": null,
+        "reason": "no_answer",
+        "created_at": "2026-12-25T08:47:27.068Z",
+        "updated_at": "2026-12-25T08:47:31.286Z",
+        "lines": [
+          {
+            "item_id": 101,
+            "name": "برجر لحم",
+            "qty": 2,
+            "unit_price": 85,
+            "notes": "بدون مخلل"
+          },
+          {
+            "item_id": 202,
+            "name": "عصير مانجو",
+            "qty": 1,
+            "unit_price": 35,
+            "notes": ""
+          }
+        ],
+        "customer": {
+          "name": "أحمد",
+          "phone": "01000000000"
+        },
+        "fulfilment": {
+          "type": "delivery",
+          "address": "شارع الجيش، دمياط"
+        }
+      }
+    },
+    {
+      "name": "auto-refused with reason no_answer",
+      "expect": 1,
+      "got": 1,
+      "code": "rejected/no_answer",
+      "ok": true
+    },
+    {
+      "name": "webhook order.rejected arrived",
+      "expect": 1,
+      "got": 1,
+      "code": "order.rejected",
+      "ok": true
     }
   ],
   "webhooks": [
     {
-      "event": "order.accepted",
-      "ts": "1798188171"
+      "event": "order.pending_confirmation",
+      "ts": "1798188444"
+    },
+    {
+      "event": "order.confirmed",
+      "ts": "1798188445"
     },
     {
       "event": "order.status_changed",
-      "ts": "1798188171"
+      "ts": "1798188446"
+    },
+    {
+      "event": "order.pending_confirmation",
+      "ts": "1798188447"
+    },
+    {
+      "event": "order.rejected",
+      "ts": "1798188451"
     }
   ]
 }
