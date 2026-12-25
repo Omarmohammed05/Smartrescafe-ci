@@ -484,6 +484,43 @@ function createServer(opts = {}) {
       return json(res, 200, r);
     }
     // ---- opening hours: the shop's week, its holidays and a temporary close
+    // ---- developer keys: the screen never sees the push key, the app adds it
+    if (p === '/api/developer/keys' && req.method === 'GET') {
+      const out = await require('../core/online').devKeys(db);
+      return json(res, 200, { ...out, base: getSetting(db, 'api_base', '') });
+    }
+    if (p === '/api/developer/keys' && req.method === 'POST') {
+      const b = await readBody(req);
+      const r = await require('../core/online').devKeyAction(db, '', { name: b.name, scopes: b.scopes, rate_per_min: b.rate_per_min });
+      if (!r.ok) return json(res, 400, { error: r.error });
+      audit(db, user.id, 'developer_key_created', 'api_key', r.key ? r.key.key_id : null, { name: b.name });
+      return json(res, 201, r);
+    }
+    if (p === '/api/developer/keys/revoke' && req.method === 'POST') {
+      const b = await readBody(req);
+      const r = await require('../core/online').devKeyAction(db, '/revoke', { key_id: b.key_id });
+      if (!r.ok) return json(res, 400, { error: r.error });
+      audit(db, user.id, 'developer_key_revoked', 'api_key', b.key_id, {});
+      return json(res, 200, r);
+    }
+    if (p === '/api/developer/keys/rotate' && req.method === 'POST') {
+      const b = await readBody(req);
+      const r = await require('../core/online').devKeyAction(db, '/rotate', { key_id: b.key_id });
+      if (!r.ok) return json(res, 400, { error: r.error });
+      audit(db, user.id, 'developer_key_rotated', 'api_key', b.key_id, {});
+      return json(res, 200, r);
+    }
+    if (p === '/api/developer/address' && req.method === 'POST') {
+      const b = await readBody(req);
+      setSetting(db, 'api_base', String(b.api_base || '').trim().replace(/\/+$/, ''));
+      audit(db, user.id, 'developer_address', 'setting', null, { api_base: String(b.api_base || '') });
+      return json(res, 200, { ok: true, api_base: getSetting(db, 'api_base', '') });
+    }
+    if (p === '/api/online/refused' && req.method === 'GET') {
+      const online = require('../core/online');
+      const rows = online.refused(db, 50);
+      return json(res, 200, { orders: rows, count: rows.length });
+    }
     if (p === '/api/hours' && req.method === 'GET') {
       return json(res, 200, require('../core/hours').state(db));
     }

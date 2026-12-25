@@ -1,0 +1,53 @@
+{
+  "at": "2026-12-25T09:07:08.034Z",
+  "results": [
+    {
+      "name": "the shop creates a partner key",
+      "ok": true
+    },
+    {
+      "name": "the secret comes back once",
+      "ok": true
+    },
+    {
+      "name": "the key carries the scopes asked for",
+      "ok": true
+    },
+    {
+      "name": "the new key reads the menu",
+      "ok": true
+    },
+    {
+      "name": "the list shows the key",
+      "ok": true
+    },
+    {
+      "name": "the list carries no secret",
+      "ok": true
+    },
+    {
+      "name": "the shop revokes it",
+      "ok": true
+    },
+    {
+      "name": "a revoked key is refused",
+      "ok": true
+    },
+    {
+      "name": "rotate returns a new secret",
+      "ok": true
+    },
+    {
+      "name": "the new secret works",
+      "ok": true
+    },
+    {
+      "name": "the old secret is dead",
+      "ok": true
+    },
+    {
+      "name": "a wrong push key cannot list keys",
+      "ok": true
+    }
+  ]
+}

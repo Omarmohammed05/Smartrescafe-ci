@@ -496,6 +496,47 @@ async function expireConfirmations(db) {
   return done;
 }
 
+// Online orders that never became a sale: refused by the restaurant, or refused automatically
+// because nobody answered the customer in time.
+function refused(db, limit = 50) {
+  const rows = db.prepare(`SELECT o.id, o.number, o.total, o.created_at, o.notes, oo.phone, oo.confirm_state
+    FROM orders o JOIN online_orders oo ON oo.order_id=o.id
+    WHERE o.status='void'
+    ORDER BY o.created_at DESC LIMIT ?`).all(Number(limit) || 50);
+  return rows.map((r) => {
+    const m = String(r.notes || '').match(/مرفوض:\s*(.+)$/);
+    return {
+      id: r.id, number: r.number, phone: r.phone || '', total: r.total, at: r.created_at,
+      reason: m ? m[1].trim() : (r.confirm_state === 'rejected' ? 'اترفض' : 'ملغي'),
+      auto: /محدش رد/.test(String(r.notes || '')),
+    };
+  });
+}
+// ---- developer keys: the shop's screen asks the worker, which holds them
+async function devKeys(db) {
+  const base = apiBase(db);
+  if (!base) return { ok: false, error: 'مفيش عنوان للـAPI', keys: [] };
+  try {
+    const r = await fetch(base + '/v1/shop/keys?shop_token=' + encodeURIComponent(token(db)), {
+      headers: { 'x-push-key': pushKey(db) }, signal: AbortSignal.timeout(8000),
+    });
+    const out = await r.json();
+    if (!r.ok) return { ok: false, error: (out && out.error && out.error.message) || ('HTTP ' + r.status), keys: [] };
+    return { ok: true, keys: out.keys || [] };
+  } catch (e) {
+    return { ok: false, error: e.message, keys: [] };
+  }
+}
+async function devKeyAction(db, action, body) {
+  const base = apiBase(db);
+  if (!base) return { ok: false, error: 'مفيش عنوان للـAPI' };
+  try {
+    const out = await postWithKey(base + '/v1/shop/keys' + action, { shop_token: token(db), ...body }, { 'x-push-key': pushKey(db) });
+    return { ok: true, ...out };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+}
 function apiState(db) {
   return {
     base: apiBase(db),
@@ -586,5 +627,5 @@ module.exports = {
   featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
   registerBranch, ensureShopRegistered, progressOf, collectOnce, start, stop, relayUrl,
   menuBase, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
-  apiBase, drainApi, apiState, waiting, decideApiOrder, expireConfirmations, confirmMinutes,
+  apiBase, drainApi, apiState, waiting, decideApiOrder, expireConfirmations, confirmMinutes, refused, devKeys, devKeyAction,
 };

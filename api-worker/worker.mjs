@@ -59,6 +59,19 @@ async function decryptSecret(env, blob) {
   return new TextDecoder().decode(plain);
 }
 
+async function encryptSecret(env, secret) {
+  const masterHex = String(env.API_MASTER || '');
+  if (masterHex.length !== 64) throw new Error('API_MASTER missing');
+  const master = Uint8Array.from(masterHex.match(/../g).map((h) => parseInt(h, 16)));
+  const key = await crypto.subtle.importKey('raw', master, { name: 'AES-GCM' }, false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(secret));
+  const out = new Uint8Array(iv.length + data.byteLength);
+  out.set(iv, 0);
+  out.set(new Uint8Array(data), iv.length);
+  return btoa(String.fromCharCode(...out));
+}
+
 async function snapshot(env, shopToken) {
   return env.DB.prepare('SELECT * FROM menu_snapshots WHERE token=?').bind(shopToken).first();
 }
@@ -86,7 +99,8 @@ async function shopAuth(request, env) {
   const key = request.headers.get('x-push-key') || '';
   if (key.length < 16) return { fail: err(401, 'missing_push_key', 'x-push-key is required') };
   const body = await request.clone().json().catch(() => ({}));
-  const shopToken = String(body.shop_token || '').slice(0, 60);
+  // a GET has no body, so the shop's token may also arrive in the query string
+  const shopToken = String(body.shop_token || new URL(request.url).searchParams.get('shop_token') || '').slice(0, 60);
   if (!shopToken) return { fail: err(400, 'missing_shop_token', 'shop_token is required') };
   const snap = await snapshot(env, shopToken);
   if (!snap) return { fail: err(404, 'shop_not_ready', 'The shop has not published its menu yet') };
@@ -287,6 +301,46 @@ export default {
         return json({ ok: true, order: orderView(fresh) });
       }
 
+
+      if (action === 'keys' && request.method === 'GET') {
+        const rows = await env.DB.prepare('SELECT key_id,name,scopes,rate_per_min,status,created_at,last_used_at FROM api_keys WHERE shop_token=? ORDER BY created_at DESC')
+          .bind(shop.shopToken).all();
+        return json({ keys: (rows.results || []).map((k) => ({ ...k, scopes: JSON.parse(k.scopes || '[]') })) });
+      }
+
+      if (action === 'keys' && request.method === 'POST') {
+        const body = shop.body;
+        const name = String(body.name || '').trim().slice(0, 60);
+        if (!name) return err(422, 'name_required', 'A key needs a name');
+        const allowed = ['read.menu', 'read.orders', 'write.orders'];
+        const scopes = (Array.isArray(body.scopes) ? body.scopes : ['read.menu']).filter((x) => allowed.includes(x));
+        if (!scopes.length) return err(422, 'scopes_required', 'Pick at least one scope');
+        const rate = Math.min(600, Math.max(5, Number(body.rate_per_min) || 60));
+        const keyId = 'sk_live_' + hex(crypto.getRandomValues(new Uint8Array(6)));
+        const secret = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        await env.DB.prepare('INSERT INTO api_keys(key_id,shop_token,name,secret_enc,scopes,rate_per_min,status,created_at) VALUES(?,?,?,?,?,?,?,?)')
+          .bind(keyId, shop.shopToken, name, await encryptSecret(env, secret), JSON.stringify(scopes), rate, 'active', new Date().toISOString()).run();
+        // the secret leaves this response once and is never readable again
+        return json({ key: { key_id: keyId, name, scopes, rate_per_min: rate, status: 'active' }, secret }, 201);
+      }
+
+      if (action === 'keys/revoke' && request.method === 'POST') {
+        const keyId = String(shop.body.key_id || '');
+        const row = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=? AND shop_token=?').bind(keyId, shop.shopToken).first();
+        if (!row) return err(404, 'key_not_found', 'No such key for this shop');
+        await env.DB.prepare("UPDATE api_keys SET status='disabled' WHERE key_id=?").bind(keyId).run();
+        return json({ ok: true, key_id: keyId, status: 'disabled' });
+      }
+
+      if (action === 'keys/rotate' && request.method === 'POST') {
+        const keyId = String(shop.body.key_id || '');
+        const row = await env.DB.prepare('SELECT * FROM api_keys WHERE key_id=? AND shop_token=?').bind(keyId, shop.shopToken).first();
+        if (!row) return err(404, 'key_not_found', 'No such key for this shop');
+        const secret = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        await env.DB.prepare("UPDATE api_keys SET secret_enc=?, status='active' WHERE key_id=?")
+          .bind(await encryptSecret(env, secret), keyId).run();
+        return json({ ok: true, key_id: keyId, secret });
+      }
       return err(404, 'not_found', 'No such endpoint');
     }
 
