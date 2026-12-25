@@ -1,7 +1,8 @@
 name: release
 
 # Builds the installers on the real platforms and attaches them to a release.
-# macos-14 is the Apple-silicon pool, so the arm64 dmg is built natively; windows-latest
+# macos-15-intel is the Intel pool, which has capacity when the Apple-silicon pool is
+# starved: the arm64 dmg is cross-built there, the same way 0.1.15 was built. windows-latest
 # produces the portable zip and the NSIS setup. Nothing is signed, so macOS shows the
 # "damaged" warning on first open and Windows shows SmartScreen; the README says so.
 on:
@@ -15,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15-intel
             target: --mac dmg --arm64
             artifact: mac-arm64
           - os: windows-latest
