@@ -5,6 +5,16 @@
   "description": "Smart ResCafe - restaurant and cafe management (offline desktop)",
   "homepage": "https://smartrescafe.pages.dev",
   "main": "app/main.js",
+  "scripts": {
+    "start": "electron .",
+    "api": "node app/server/standalone.js",
+    "test": "node tests/run.mjs",
+    "shots": "node tools/shot.mjs",
+    "dist:mac": "electron-builder --mac dmg --arm64 --x64",
+    "dist:win": "electron-builder --win nsis --x64",
+    "dist:linux": "electron-builder --linux AppImage deb --x64",
+    "dist:all": "electron-builder -mwl"
+  },
   "author": "Omar Mohamed",
   "license": "UNLICENSED",
   "private": true,
@@ -12,5 +22,81 @@
     "better-sqlite3": "^11.10.0",
     "pngjs": "^7.0.0",
     "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "electron": "^33.4.11",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.smartrescafe.pos",
+    "productName": "Smart ResCafe",
+    "copyright": "Smart ResCafe",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "app/**/*",
+      "package.json",
+      "!**/*.db",
+      "!**/*.db-*",
+      "!data/**"
+    ],
+    "extraResources": [
+      {
+        "from": "assets",
+        "to": "assets"
+      }
+    ],
+    "asar": true,
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.business",
+      "icon": "build/icon.png",
+      "artifactName": "SmartResCafe-${version}-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "Smart ResCafe ${version}",
+      "contents": [
+        {
+          "x": 140,
+          "y": 200
+        },
+        {
+          "x": 400,
+          "y": 200,
+          "type": "link",
+          "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "target": [
+        "zip",
+        "nsis"
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "SmartResCafe-${version}-win-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Smart ResCafe"
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Office",
+      "icon": "build/icon.png",
+      "artifactName": "SmartResCafe-${version}.${ext}",
+      "maintainer": "Omar Mohamed <9omar1.mohamed0@gmail.com>"
+    }
   }
 }
