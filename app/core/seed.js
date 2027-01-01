@@ -36,6 +36,9 @@ const DEFAULT_SETTINGS = {
   // the relay that is already deployed for this product: online licensing and the owner
   // dashboard both point at it, so a fresh install works without anyone typing a URL
   license_relay_url: 'https://smartrescafe-licences.gym-software.workers.dev',
+  // the public ordering menu worker, already deployed: a fresh install that turns online
+  // ordering on gets a public link and order pulling without anyone typing a URL
+  online_public_base: 'https://smartrescafe-menu.gym-software.workers.dev',
 };
 
 // What every database gets, empty or not: the settings a screen reads on its first paint.

@@ -399,7 +399,7 @@ function createServer(opts = {}) {
       }
       if (p.startsWith('/api/menu/') && rest.endsWith('/order') && req.method === 'POST') {
         const b = await readBody(req);
-        const out = online.submitOrder(db, b);
+        const out = online.submitOrder(db, b, { requireAddress: true });
         return json(res, out.status, out.body);
       }
       if (p.startsWith('/api/menu/') && rest.endsWith('/status') && req.method === 'GET') {
@@ -1308,8 +1308,11 @@ function createServer(opts = {}) {
         const method = b.method || 'cash';
         if (method === 'credit' && !cust) return json(res, 400, { error: 'البيع الآجل محتاج عميل' });
         const remaining = r2(Number(o.total) - alreadyPaid - pointsValue);
-        const amount = r2(b.amount != null ? b.amount : Math.max(0, remaining));
-        const tendered = r2(b.tendered != null ? b.tendered : amount);
+        // paying more than the bill is change for the customer, not extra revenue: the
+        // recorded amount never exceeds what is due, and the excess comes back as change
+        const asked = r2(b.amount != null ? b.amount : Math.max(0, remaining));
+        const amount = r2(Math.min(Math.max(0, asked), Math.max(0, remaining)));
+        const tendered = r2(Math.max(b.tendered != null ? Number(b.tendered) : 0, asked, amount));
         const change = r2(Math.max(0, tendered - amount));
         db.prepare('INSERT INTO payments(order_id,method,amount,tendered,change,ref,user_id,created_at) VALUES(?,?,?,?,?,?,?,?)')
           .run(orderId, method, amount, tendered, change, b.ref || null, user.id, nowLocal());
@@ -1336,10 +1339,16 @@ function createServer(opts = {}) {
               .run(cust.id, 'points', earned, orderId, 'نقاط من فاتورة', user.id, nowLocal());
           }
         }
+        // payment success never depends on the printer: a missing or dead printer is a
+        // warning on a successful payment, not a 500 after the money was recorded
         let printed = null;
-        if (done && b.print !== false) printed = await printService.printOrder(db, orderId, { renderPng, outDir, userId: user.id });
+        if (done && b.print !== false) {
+          try { printed = await printService.printOrder(db, orderId, { renderPng, outDir, userId: user.id }); }
+          catch (e) { printed = { ok: false, error: e.message }; }
+        }
         audit(db, user.id, 'order_pay', 'order', orderId, { method, amount, done });
-        return json(res, 200, { order: orderFull(db, orderId), print: printed, change });
+        return json(res, 200, { order: orderFull(db, orderId), print: printed,
+          print_warning: printed && printed.ok === false ? (printed.error || 'الطباعة ما تمتش') : null, change });
       }
 
       if ((m = p.match(/^\/api\/orders\/(\d+)\/print$/)) && req.method === 'POST') {
@@ -1542,6 +1551,13 @@ function createServer(opts = {}) {
           }
         }
         audit(db, user.id, 'settings_update', 'settings', null, { changes });
+        // turning ordering on publishes the menu and makes the public link right away,
+        // so a fresh install works from the switch alone
+        if (b.online_ordering === true || b.online_ordering === 1 || b.online_ordering === '1') {
+          const online = require('../core/online');
+          online.ensurePublicLink(db).catch(() => {});
+          online.pushMenu(db).catch(() => {});
+        }
         return json(res, 200, { ok: true });
       }
 
