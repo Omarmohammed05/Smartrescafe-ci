@@ -65,6 +65,9 @@ export default {
       const shop = String(body.shop || (row && row.shop) || '').slice(0, 80);
       const payload = JSON.stringify({
         shop, currency: body.currency || 'ج.م',
+        tax_rate: Number(body.tax_rate) || 0,
+        delivery_enabled: body.delivery_enabled !== false,
+        hours: body.hours || null,
         categories: body.categories || [], items: body.items || [],
       });
       if (row) {
@@ -87,6 +90,9 @@ export default {
         if (!menu) return json({ error: 'المنيو مش متاح' }, 404);
         const body = await request.json().catch(() => null);
         if (!body || !Array.isArray(body.items) || !body.items.length) return json({ error: 'السلة فاضية' }, 400);
+        if (!String(body.name || '').trim()) return json({ error: 'اكتب اسمك' }, 400);
+        if (!/^[0-9+ ]{8,}$/.test(String(body.phone || '').trim())) return json({ error: 'اكتب رقم موبايل صحيح' }, 400);
+        if (body.type === 'delivery' && !String(body.address || '').trim()) return json({ error: 'اكتب عنوان التوصيل' }, 400);
         const clientRef = String(body.client_ref || ('c' + Date.now().toString(36))).slice(0, 60);
         const seen = await env.DB.prepare('SELECT id, state FROM menu_orders WHERE token=? AND client_ref=?').bind(token, clientRef).first();
         if (seen) return json({ state: seen.state, client_ref: clientRef, duplicate: true });

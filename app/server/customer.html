@@ -112,10 +112,21 @@
   <div class="box">
     <h2>مراجعة الطلب</h2>
     <ul class="lines" id="lines"></ul>
+    <label>طريقة الاستلام</label>
+    <div class="row" style="margin-top:4px">
+      <button type="button" id="type-pickup" class="go">استلام من المحل</button>
+      <button type="button" id="type-delivery" class="cancel">توصيل</button>
+    </div>
+    <label for="name">الاسم</label>
+    <input id="name" type="text" autocomplete="name" placeholder="اسمك">
+    <label for="phone">رقم الموبايل</label>
+    <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="01xxxxxxxxx">
+    <div id="address-wrap" style="display:none">
+      <label for="address">عنوان التوصيل</label>
+      <textarea id="address" rows="2" placeholder="الشارع، العمارة، علامة مميزة"></textarea>
+    </div>
     <label for="note">ملاحظات على الطلب</label>
     <textarea id="note" rows="2" placeholder="مثلاً: من غير سكر"></textarea>
-    <label for="phone">رقم الموبايل (لو عايز نتصل بيك)</label>
-    <input id="phone" type="tel" inputmode="tel" placeholder="01xxxxxxxxx">
     <div class="row">
       <button class="cancel" id="cancel">رجوع</button>
       <button class="go" id="send">أكد الطلب</button>
@@ -179,9 +190,11 @@
     return out;
   }
 
+  function taxOf(subtotal) { return Math.round(subtotal * (Number(menu.tax_rate) || 0)) / 100; }
   function updateBar() {
     const ls = lines();
-    const total = ls.reduce((s, l) => s + l.total, 0);
+    const subtotal = ls.reduce((s, l) => s + l.total, 0);
+    const total = subtotal + taxOf(subtotal);
     const count = ls.reduce((s, l) => s + l.qty, 0);
     $('sum').innerHTML = count ? money(total) + '<small>' + count + ' صنف في السلة</small>'
                                : 'السلة فاضية<small>اختار صنف تبدأ</small>';
@@ -190,14 +203,30 @@
 
   function openSheet() {
     const ls = lines();
+    const subtotal = ls.reduce((s, l) => s + l.total, 0);
+    const tax = taxOf(subtotal);
     $('lines').innerHTML = ls.map((l) =>
       '<li><span>' + l.item.name + ' × ' + l.qty + '</span><span>' + money(l.total) + '</span></li>').join('') +
+      (tax ? '<li><span>ضريبة ' + (Number(menu.tax_rate) || 0) + '%</span><span>' + money(tax) + '</span></li>' : '') +
       '<li style="font-weight:700;color:#1b2430;border:0"><span>الإجمالي</span><span>' +
-      money(ls.reduce((s, l) => s + l.total, 0)) + '</span></li>';
+      money(subtotal + tax) + '</span></li>';
     $('sheet').classList.add('on');
   }
 
+  let orderType = 'pickup';
+  function setType(t) {
+    orderType = t;
+    $('type-pickup').className = t === 'pickup' ? 'go' : 'cancel';
+    $('type-delivery').className = t === 'delivery' ? 'go' : 'cancel';
+    $('address-wrap').style.display = t === 'delivery' ? 'block' : 'none';
+  }
   async function send() {
+    const name = $('name').value.trim();
+    const phone = $('phone').value.trim();
+    const address = $('address').value.trim();
+    if (!name) return fail('اكتب اسمك عشان المحل يعرف الطلب بتاع مين');
+    if (!/^[0-9+ ]{8,}$/.test(phone)) return fail('اكتب رقم موبايل صحيح');
+    if (orderType === 'delivery' && !address) return fail('اكتب عنوان التوصيل');
     const btn = $('send');
     btn.disabled = true;
     try {
@@ -206,9 +235,10 @@
         body: JSON.stringify({
           client_ref: clientRef,
           note: $('note').value.trim(),
-          phone: $('phone').value.trim(),
-          type: 'pickup',
+          name, phone, address: orderType === 'delivery' ? address : '',
+          type: orderType,
           lines: lines().map((l) => ({ itemId: l.item.id, qty: l.qty })),
+          items: lines().map((l) => ({ id: l.item.id, qty: l.qty })),
         }),
       });
       const out = await r.json();
@@ -304,6 +334,8 @@
   $('go').onclick = openSheet;
   $('cancel').onclick = () => $('sheet').classList.remove('on');
   $('send').onclick = send;
+  $('type-pickup').onclick = () => setType('pickup');
+  $('type-delivery').onclick = () => setType('delivery');
 
   fetch(api).then((r) => r.json()).then((m) => {
     if (m.error) return fail(m.error);

@@ -10,7 +10,7 @@ const { recalc } = require('./orders');
 
 // A shop starts single-device: online ordering and remote access are off until someone turns
 // them on from the settings screen. Notifications are local and harmless, so they start on.
-const DEFAULTS = { online_ordering: false, remote_access: false, notifications: true };
+const DEFAULTS = { online_ordering: false, remote_access: false, notifications: true, delivery_enabled: true };
 
 function featureOn(db, name) {
   const raw = getSetting(db, name, DEFAULTS[name] ?? false);
@@ -44,6 +44,9 @@ function menuFor(db) {
   return {
     shop: getSetting(db, 'shop_name', '') || (branch ? branch.name : ''),
     currency: getSetting(db, 'currency', 'ج.م'),
+    // the customer page shows the same tax the POS will charge, from the one shop setting
+    tax_rate: Number(getSetting(db, 'tax_rate', 14)) || 0,
+    delivery_enabled: featureOn(db, 'delivery_enabled'),
     hours: schedule ? hours.summarise(schedule) : null,
     categories: cats.map((c) => ({ id: c.id, name: c.name, color: c.color || null })),
     items: items.map((i) => ({
@@ -86,22 +89,33 @@ function submitOrder(db, body, opts = {}) {
 
   const branch = branchFor(db);
   const type = ['pickup', 'delivery', 'takeaway'].includes(body.type) ? body.type : 'pickup';
+  const custName = String(body.name || '').trim().slice(0, 80);
+  const custAddress = String(body.address || '').trim().slice(0, 300);
+  if (opts.requireAddress && type === 'delivery' && !custAddress) return { status: 400, body: { error: 'اكتب عنوان التوصيل' } };
   const now = nowLocal();
   const number = nextOrderNumber(db, branch ? branch.id : null);
-  const note = String(body.note || '').slice(0, 300) || null;
+  const rawNote = String(body.note || '').slice(0, 300);
+  const note = [custName ? ('العميل: ' + custName) : '', rawNote].filter(Boolean).join(' — ') || null;
   // An online order waits in 'confirm' until the restaurant rings the customer and accepts it.
   // Nothing reaches the kitchen before that: its items stay 'new', and the kitchen only shows
   // items that were actually sent.
   const heldStatus = opts.hold ? 'held' : 'open';
-  const info = db.prepare(`INSERT INTO orders(number,branch_id,type,status,guests,notes,created_at)
-    VALUES(?,?,?,?,1,?,?)`).run(number, branch ? branch.id : null, type, heldStatus, note, now);
+  // same tax/service settings the cashier reads, so the website total and the POS total agree
+  const taxRate = Number(getSetting(db, 'tax_rate', 14)) || 0;
+  const serviceRate = getSetting(db, 'service_enabled', true) ? (Number(getSetting(db, 'service_rate', 12)) || 0) : 0;
+  const info = db.prepare(`INSERT INTO orders(number,branch_id,type,status,guests,notes,delivery_address,service_rate,tax_rate,created_at)
+    VALUES(?,?,?,?,1,?,?,?,?,?)`).run(number, branch ? branch.id : null, type, heldStatus, note,
+    type === 'delivery' ? custAddress : null, serviceRate, taxRate, now);
   const orderId = info.lastInsertRowid;
 
   for (const l of priced) {
     const line = r2(l.item.price * l.qty);
-    db.prepare(`INSERT INTO order_items(order_id,item_id,name,qty,unit_price,notes,line_subtotal,line_total,status,printer_id,created_at)
-      VALUES(?,?,?,?,?,?,?,?,'new',?,?)`)
-      .run(orderId, l.item.id, l.item.name, l.qty, r2(l.item.price), l.note || null, line, line, l.item.kitchen_printer_id, now);
+    // an online order goes straight to the kitchen screen like a POS order that was sent;
+    // only a held (confirmation-first) order waits with its lines still 'new'
+    db.prepare(`INSERT INTO order_items(order_id,item_id,name,qty,unit_price,notes,line_subtotal,line_total,status,printer_id,sent_at,created_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(orderId, l.item.id, l.item.name, l.qty, r2(l.item.price), l.note || null, line, line,
+        opts.hold ? 'new' : 'sent', l.item.kitchen_printer_id, opts.hold ? null : now, now);
   }
   recalc(db, orderId);
 
@@ -148,8 +162,11 @@ async function defaultPost(url, body) {
 
 // ---- the public menu lives on its own worker, so the shop pushes a snapshot on every change
 // and drains the orders the worker collected. No tunnel, no fixed address to rediscover.
+const DEFAULT_MENU_BASE = 'https://smartrescafe-menu.gym-software.workers.dev';
 function menuBase(db) {
-  return String(getSetting(db, 'online_public_base', '') || '').replace(/\/+$/, '');
+  // installs from before the default existed have an empty setting; they still get the
+  // deployed menu worker, so turning ordering on is enough to get a public link
+  return String(getSetting(db, 'online_public_base', '') || DEFAULT_MENU_BASE).replace(/\/+$/, '');
 }
 function pushKey(db) {
   let k = getSetting(db, 'menu_push_key', '');
@@ -236,9 +253,9 @@ async function postWithKey(url, body, headers = {}) {
   return out;
 }
 async function pushMenu(db) {
-  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off' };
+  if (!featureOn(db, 'online_ordering')) return { ok: false, skipped: 'off', saved: 0 };
   const base = menuBase(db);
-  if (!base) return { ok: false, skipped: 'no address' };
+  if (!base) return { ok: false, skipped: 'no address', saved: 0 };
   const payload = menuFor(db);
   try {
     const out = await postWithKey(base + '/api/push/' + token(db), payload, { 'x-push-key': pushKey(db) });
@@ -268,7 +285,7 @@ async function drainMenu(db) {
     pulled = await postWithKey(base + '/api/drain', { token: token(db) }, { 'x-push-key': pushKey(db) });
   } catch (e) {
     setSetting(db, 'menu_last_drain_error', e.message);
-    return { ok: false, error: e.message };
+    return { ok: false, error: e.message, saved: 0 };
   }
   setSetting(db, 'menu_last_drain_error', null);
   setSetting(db, 'menu_last_drain', nowLocal());
@@ -276,7 +293,7 @@ async function drainMenu(db) {
   for (const o of (pulled && pulled.orders) || []) {
     const p = o.payload || {};
     const lines = (p.items || []).map((l) => ({ itemId: l.id != null ? l.id : l.itemId, qty: l.qty, note: l.note }));
-    const r = submitOrder(db, { client_ref: p.client_ref, lines, note: p.note, phone: p.phone, type: 'pickup' });
+    const r = submitOrder(db, { client_ref: p.client_ref, lines, note: p.note, phone: p.phone, name: p.name, address: p.address, type: p.type === 'delivery' ? 'delivery' : 'pickup' }, { requireAddress: true });
     if (r.status !== 200) continue;
     ensureMap(db);
     db.prepare('INSERT OR REPLACE INTO menu_orders_map(menu_id, order_id, pushed_progress, created_at) VALUES(?,?,?,?)')
@@ -615,7 +632,10 @@ async function ensureShopRegistered(db) {
 
 function start(db, opts = {}) {
   if (collector) return collector;
-  ensurePublicLink(db).catch(() => {});
+  if (featureOn(db, 'online_ordering')) {
+    ensurePublicLink(db).catch(() => {});
+    pushMenu(db).catch(() => {});
+  }
   ensureShopRegistered(db).catch(() => {});
   collector = setInterval(() => { collectOnce(db, opts).catch(() => {}); }, opts.everyMs || 5000);
   if (collector.unref) collector.unref();
@@ -626,6 +646,6 @@ function stop() { if (collector) { clearInterval(collector); collector = null; }
 module.exports = {
   featureOn, token, menuFor, submitOrder, notify, listNotifications, markSeen, DEFAULTS,
   registerBranch, ensureShopRegistered, progressOf, collectOnce, start, stop, relayUrl,
-  menuBase, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
+  menuBase, DEFAULT_MENU_BASE, publicMenuLink, storedLink, setPublicLink, regeneratePublicLink, ensurePublicLink, slugFor, shortLinkStale, DEFAULT_SHORT_LINK, pushKey, pushMenu, schedulePush, drainMenu, menuState,
   apiBase, drainApi, apiState, waiting, decideApiOrder, expireConfirmations, confirmMinutes, refused, devKeys, devKeyAction,
 };

@@ -2922,7 +2922,7 @@ async function screenSettings(tab) {
         <label style="flex:1">${title}<br><small style="color:var(--muted)">${note}</small></label>
         <button class="btn ${on(k) ? 'green' : 'ghost'}" data-switch="${k}">${on(k) ? 'مفتوح' : 'مقفول'}</button>
       </div>`;
-    const baseAddr = String(s.online_public_base || '').replace(/\/+$/, '');
+    const baseAddr = String(s.online_public_base || 'https://smartrescafe-menu.gym-software.workers.dev').replace(/\/+$/, '');
     const link = s.online_public_link || (baseAddr && s.online_token ? (baseAddr + '/m/' + s.online_token) : (s.online_token ? ('/m/' + s.online_token) : ''));
     body = `<div class="grid2">
       <div class="panel"><h3>مفتاح كل خدمة</h3><div style="padding:12px">
@@ -2933,6 +2933,11 @@ async function screenSettings(tab) {
       <div class="panel"><h3>لينك المنيو</h3><div style="padding:12px">
         <p style="color:var(--muted);font-size:14px">العميل يفتح اللينك ده على موبايله، أو تمسحه من كود QR على الطاولة.</p>
         <div class="form-row"><label>اللينك</label><input id="menu-link" dir="ltr" readonly style="font-size:12px" value="${esc(link || 'لسه ما اتعملش — افتح الطلب الأونلاين الأول')}"></div>
+        <div class="form-row"><label>عنوان موقع الطلبات</label><input id="menu-base" dir="ltr" style="font-size:12px" value="${esc(baseAddr || 'https://smartrescafe-menu.gym-software.workers.dev')}"></div>
+        <div style="display:flex;gap:8px;margin-top:8px">
+          <button class="btn ghost" data-act="save-menu-base">احفظ العنوان وانشر المنيو</button>
+        </div>
+        <p style="color:var(--muted);font-size:12px;margin-top:6px">ده عنوان موقع الطلبات العام. الافتراضي جاهز وشغال؛ غيّره بس لو عندك عنوان خاص بيك.</p>
         <div style="display:flex;gap:8px;margin-top:8px">
           <button class="btn green" data-act="copy-menu">انسخ اللينك</button>
           <button class="btn ghost" data-act="refresh-menu">اعمل لينك جديد</button>
@@ -3063,6 +3068,19 @@ async function screenSettings(tab) {
     } catch (e) { toast(e.message, true); }
     testBtn.disabled = false;
     paintMenuState();
+  };
+  const baseBtn = document.querySelector('[data-act="save-menu-base"]');
+  if (baseBtn) baseBtn.onclick = async () => {
+    const v = (document.querySelector('#menu-base') || {}).value.trim().replace(/\/+$/, '');
+    if (!/^https:\/\//.test(v)) return toast('العنوان لازم يبدأ بـ https://', true);
+    baseBtn.disabled = true;
+    try {
+      await api('/settings', { method: 'PATCH', body: { online_public_base: v } });
+      const r = await api('/online/push', { method: 'POST' });
+      toast(r.ok ? ('اتنشر: ' + (r.items || 0) + ' صنف') : ('اتحفظ، بس النشر: ' + (r.error || r.skipped || '')), !r.ok);
+      screenSettings('online');
+    } catch (e) { toast(e.message, true); }
+    baseBtn.disabled = false;
   };
   const copyBtn = document.querySelector('[data-act="copy-menu"]');
   if (copyBtn) copyBtn.onclick = async () => {
